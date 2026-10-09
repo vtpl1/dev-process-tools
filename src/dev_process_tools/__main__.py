@@ -18,6 +18,7 @@ _EXIT_CHECK_FAILED = 1
 _EXIT_CANNOT_RUN = 2
 
 type Handler = Callable[[argparse.Namespace], list[Finding]]
+type Subcommands = argparse._SubParsersAction[argparse.ArgumentParser]
 
 
 def _attribution(arguments: argparse.Namespace) -> list[Finding]:
@@ -51,7 +52,7 @@ def _suppressions(arguments: argparse.Namespace) -> list[Finding]:
     return suppressions.check(arguments.root, today)
 
 
-def _add_attribution(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_attribution(commands: Subcommands) -> None:
     parser = commands.add_parser("attribution", help="PRC-20: no AI attribution")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--range", help="commits to check, for example origin/main..HEAD")
@@ -61,7 +62,7 @@ def _add_attribution(commands: argparse._SubParsersAction[argparse.ArgumentParse
     parser.set_defaults(handler=_attribution)
 
 
-def _add_diff_checks(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_diff_checks(commands: Subcommands) -> None:
     paths = commands.add_parser("brief-paths", help="PRC-03: changes stay inside the brief")
     paths.add_argument("brief", type=Path)
     weak = commands.add_parser(
@@ -74,7 +75,7 @@ def _add_diff_checks(commands: argparse._SubParsersAction[argparse.ArgumentParse
         parser.set_defaults(handler=handler)
 
 
-def _add_document_checks(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_document_checks(commands: Subcommands) -> None:
     sizes = commands.add_parser("size", help="PRC-21: document size limits")
     sizes.add_argument(
         "--tier", choices=[tier.value for tier in size.Tier], default=size.Tier.FULL.value
