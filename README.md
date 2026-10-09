@@ -2,7 +2,7 @@
 
 Process checks for AI-agent-driven development: each one enforces a rule of the software-development-guidelines enforcement map, so the rule fails CI instead of relying on goodwill.
 
-**Version:** 0.1.0 (2026-10-09). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
+**Version:** 0.1.1 (2026-10-09). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
 
 ## Checks
 
@@ -26,10 +26,10 @@ Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.1
 on: pull_request
 jobs:
   process:
-    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.0
+    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.1
     with:
       tier: full          # or lite
-      tools-ref: v0.1.0   # same tag as in uses:
+      tools-ref: v0.1.1   # same tag as in uses:
     secrets:
       tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }}
 ```
@@ -39,7 +39,7 @@ Because this repository is private: in its Settings → Actions → General → 
 **Locally and as a git hook:**
 
 ```sh
-git clone --branch v0.1.0 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
+git clone --branch v0.1.1 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
 export PYTHONPATH=../dev-process-tools/src
 python -m dev_process_tools attribution --range origin/main..HEAD
 # .git/hooks/commit-msg:

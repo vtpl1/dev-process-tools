@@ -4,8 +4,8 @@
 #   on: pull_request
 #   jobs:
 #     process:
-#       uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.0
-#       with: { tier: full, tools-ref: v0.1.0 }
+#       uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.1
+#       with: { tier: full, tools-ref: v0.1.1 }
 #       secrets: { tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }} }
 name: process-checks
 
@@ -27,7 +27,7 @@ on:
       tools-ref:
         description: "Tag of dev-process-tools to run; keep equal to the tag in uses:"
         type: string
-        default: v0.1.0
+        default: v0.1.1
     secrets:
       tools-token:
         description: "Read access to vtpl1/dev-process-tools (private)"
