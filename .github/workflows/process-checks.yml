@@ -1,0 +1,93 @@
+# Reusable process checks for any repository (software-development-guidelines, enforcement map §3).
+#
+# Caller, in .github/workflows/process.yml:
+#   on: pull_request
+#   jobs:
+#     process:
+#       uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.0
+#       with: { tier: full, tools-ref: v0.1.0 }
+#       secrets: { tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }} }
+name: process-checks
+
+on:
+  workflow_call:
+    inputs:
+      tier:
+        description: "Process tier: lite or full"
+        type: string
+        default: full
+      docs-root:
+        description: "Folder whose Markdown is checked for size and links"
+        type: string
+        default: "."
+      brief-dir:
+        description: "Folder of task briefs named <task-id>.md; the task ID comes from the branch name"
+        type: string
+        default: docs/briefs
+      tools-ref:
+        description: "Tag of dev-process-tools to run; keep equal to the tag in uses:"
+        type: string
+        default: v0.1.0
+    secrets:
+      tools-token:
+        description: "Read access to vtpl1/dev-process-tools (private)"
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  process-checks:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/.dev-process-tools/src
+      BASE_REF: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vtpl1/dev-process-tools
+          ref: ${{ inputs.tools-ref }}
+          token: ${{ secrets.tools-token }}
+          path: .dev-process-tools
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: No AI attribution in commits (PRC-20)
+        run: python -m dev_process_tools attribution --range "origin/${BASE_REF}..HEAD"
+      - name: No AI attribution in PR text (PRC-20)
+        run: |
+          printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
+          python -m dev_process_tools attribution --text "$RUNNER_TEMP/pr.txt"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+      - name: Changes inside the brief's allowed paths (PRC-03)
+        run: |
+          task_id="$(printf '%s' "$HEAD_REF" | sed -nE 's#^[a-z]+/([A-Z]+[0-9]*-[0-9]+)-.*#\1#p')"
+          brief="${BRIEF_DIR}/${task_id}.md"
+          if [ -z "$task_id" ] || [ ! -f "$brief" ]; then
+            echo "::notice::no brief found for branch ${HEAD_REF}; allowed-paths check skipped"
+            exit 0
+          fi
+          python -m dev_process_tools brief-paths "$brief" "origin/${BASE_REF}" HEAD
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BRIEF_DIR: ${{ inputs.brief-dir }}
+      - name: No weakened tests (PRC-11)
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'test-change-approved') }}
+        run: python -m dev_process_tools test-weakening "origin/${BASE_REF}" HEAD
+      - name: Document size (PRC-21)
+        run: python -m dev_process_tools size "$DOCS_ROOT" --tier "$TIER"
+        env:
+          DOCS_ROOT: ${{ inputs.docs-root }}
+          TIER: ${{ inputs.tier }}
+      - name: Links and section references (PRC-21)
+        run: python -m dev_process_tools links "$DOCS_ROOT"
+        env:
+          DOCS_ROOT: ${{ inputs.docs-root }}
+      - name: Lint exceptions registered and unexpired (GEN-7)
+        run: python -m dev_process_tools suppressions .

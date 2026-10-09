@@ -1,0 +1,11 @@
+# Lint exceptions (coding-guidelines §6, GEN-7). Checked in CI by `dev-process-tools suppressions`.
+- path: src/dev_process_tools/git.py
+  linter: ruff S603
+  owner: process owner
+  reason: "PY-SAF-1: the only subprocess call passes an argument list with git resolved by shutil.which; S603 flags every non-shell call"
+  expires: 2027-04-09
+- path: tests/git_fixture.py
+  linter: ruff S603
+  owner: process owner
+  reason: "PY-SAF-1: test fixture runs git from an argument list with git resolved by shutil.which"
+  expires: 2027-04-09

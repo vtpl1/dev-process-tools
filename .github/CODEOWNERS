@@ -1,0 +1,5 @@
+# Process owner owns everything; enforcement configuration is critical area CA-10.
+* @vtpl1
+/.github/ @vtpl1
+/ruff.toml @vtpl1
+/lint-suppressions.yaml @vtpl1

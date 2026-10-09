@@ -1,0 +1,55 @@
+# Copied from vtpl1/coding-guidelines v0.3.0 configs/python/ruff.toml (PY-TOOL-2). Do not edit: tighten in ruff.toml.
+# Baseline ruff configuration (PY-TOOL-2). ruff 0.16.10.
+# Projects: extend = "<path>/ruff.toml". CI: ruff check --ignore-noqa; ruff format --check (GEN-7, PY-STY-1).
+
+target-version = "py312" # PY-TOOL-1
+line-length = 100 # GEN-8
+
+[lint]
+# PY-SAF-4: PLW1514 is a preview rule; only explicitly listed preview rules are enabled.
+preview = true
+explicit-preview-rules = true
+select = [
+  "F",
+  "E",
+  "W",
+  "I", # PY-MOD-3
+  "N", # PY-STY-1
+  "B",
+  "UP", # PY-STY-3
+  "S", # PY-SAF-1, PY-SAF-2, PY-SAF-3, SEC-3..SEC-7
+  "PTH", # PY-STY-2
+  "SIM", # PY-PRE-3
+  "PL", # PY-MOD-2, PY-PRE-3, PY-PRE-4
+  "RUF",
+  "DTZ", # PY-PRE-7
+  "PERF",
+  "ANN", # PY-PRE-1
+  "TRY", # PY-PRE-2
+  "BLE", # PY-PRE-2
+  "T20", # PY-STY-5
+  "LOG", # PY-PRE-9, OBS-2
+  "G", # PY-PRE-9, OBS-4
+  "TID", # PY-MOD-3
+  "PGH", # GEN-7
+  "PLW1514", # PY-SAF-4
+  "PLR1702", # GEN-2
+]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all" # PY-MOD-3
+
+[lint.pylint]
+max-args = 5 # GEN-2
+max-positional-args = 5 # GEN-2
+max-statements = 40 # GEN-2
+max-nested-blocks = 4 # GEN-2
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S101", "PLR2004"]
+"**/test_*.py" = ["S101", "PLR2004"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf" # GEN-10

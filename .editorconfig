@@ -1,0 +1,33 @@
+# Baseline editor settings (GEN-8, GEN-10). Projects copy this file to their root.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.go]
+indent_style = tab
+max_line_length = 120
+
+[{*.cpp,*.cc,*.h,*.hpp}]
+max_line_length = 100
+
+[*.py]
+indent_size = 4
+max_line_length = 100
+
+[*.{sh,bash}]
+max_line_length = 100
+
+[*.proto]
+max_line_length = 100
+
+[Makefile]
+indent_style = tab
+
+[*.md]
+trim_trailing_whitespace = false

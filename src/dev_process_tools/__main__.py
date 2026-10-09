@@ -1,0 +1,121 @@
+"""Command line: `python -m dev_process_tools <check> ...`.
+
+Exit 1 on any FAIL finding, 2 if a check cannot run.
+"""
+
+import argparse
+import datetime
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+from dev_process_tools import attribution, brief_paths, links, size, suppressions, weakening
+from dev_process_tools.findings import Finding, Level, ToolError, has_failures
+
+__all__ = ["main"]
+
+_EXIT_CHECK_FAILED = 1
+_EXIT_CANNOT_RUN = 2
+
+type Handler = Callable[[argparse.Namespace], list[Finding]]
+
+
+def _attribution(arguments: argparse.Namespace) -> list[Finding]:
+    if arguments.range:
+        return attribution.check_commits(arguments.range, arguments.repository)
+    text_file: Path = arguments.text or arguments.commit_msg
+    return attribution.check_text(text_file.read_text(encoding="utf-8"), text_file.as_posix())
+
+
+def _brief_paths(arguments: argparse.Namespace) -> list[Finding]:
+    return brief_paths.check(arguments.brief, arguments.base, arguments.head, arguments.repository)
+
+
+def _weakening(arguments: argparse.Namespace) -> list[Finding]:
+    return weakening.check(arguments.base, arguments.head, arguments.repository)
+
+
+def _size(arguments: argparse.Namespace) -> list[Finding]:
+    findings = size.check_tree(arguments.root, size.Tier(arguments.tier))
+    if not arguments.explained:
+        findings = [finding for finding in findings if finding.level is not Level.EXPLAINED]
+    return [*size.size_report(arguments.root), *findings] if arguments.report else findings
+
+
+def _links(arguments: argparse.Namespace) -> list[Finding]:
+    return links.check_tree(arguments.root)
+
+
+def _suppressions(arguments: argparse.Namespace) -> list[Finding]:
+    today = datetime.datetime.now(datetime.UTC).date()
+    return suppressions.check(arguments.root, today)
+
+
+def _add_attribution(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    parser = commands.add_parser("attribution", help="PRC-20: no AI attribution")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--range", help="commits to check, for example origin/main..HEAD")
+    source.add_argument("--text", type=Path, help="file holding PR title and body")
+    source.add_argument("--commit-msg", type=Path, help="commit message file (git commit-msg hook)")
+    parser.add_argument("--repository", type=Path, default=Path())
+    parser.set_defaults(handler=_attribution)
+
+
+def _add_diff_checks(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    paths = commands.add_parser("brief-paths", help="PRC-03: changes stay inside the brief")
+    paths.add_argument("brief", type=Path)
+    weak = commands.add_parser(
+        "test-weakening", help="PRC-11: no deleted, skipped or thinned tests"
+    )
+    for parser, handler in ((paths, _brief_paths), (weak, _weakening)):
+        parser.add_argument("base")
+        parser.add_argument("head")
+        parser.add_argument("--repository", type=Path, default=Path())
+        parser.set_defaults(handler=handler)
+
+
+def _add_document_checks(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    sizes = commands.add_parser("size", help="PRC-21: document size limits")
+    sizes.add_argument(
+        "--tier", choices=[tier.value for tier in size.Tier], default=size.Tier.FULL.value
+    )
+    sizes.add_argument("--explained", action="store_true", help="also list explained exceptions")
+    sizes.add_argument("--report", action="store_true", help="also list every file with its size")
+    references = commands.add_parser(
+        "links", help="PRC-21: relative links and section references resolve"
+    )
+    register = commands.add_parser(
+        "suppressions", help="GEN-7: lint exceptions registered, complete and unexpired"
+    )
+    for parser, handler in ((sizes, _size), (references, _links), (register, _suppressions)):
+        parser.add_argument("root", type=Path, nargs="?", default=Path())
+        parser.set_defaults(handler=handler)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="dev-process-tools", description=__doc__)
+    commands = parser.add_subparsers(required=True, metavar="check")
+    _add_attribution(commands)
+    _add_diff_checks(commands)
+    _add_document_checks(commands)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one check, print its findings and return the exit code."""
+    arguments = _parser().parse_args(argv)
+    handler: Handler = arguments.handler
+    try:
+        findings = handler(arguments)
+    except ToolError as error:
+        sys.stderr.write(f"cannot run: {error}\n")
+        return _EXIT_CANNOT_RUN
+    failures = sum(finding.level is Level.FAIL for finding in findings)
+    lines = [finding.render() for finding in findings]
+    lines.append(f"{failures} failure(s), {len(findings) - failures} other finding(s)")
+    sys.stdout.write("\n".join(lines) + "\n")
+    return _EXIT_CHECK_FAILED if has_failures(findings) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

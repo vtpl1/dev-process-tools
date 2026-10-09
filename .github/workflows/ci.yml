@@ -1,0 +1,74 @@
+# CI for dev-process-tools: coding-guidelines v0.3.0 (PY-TOOL-1..3, PY-MOD-5, PY-TST-*) and its own process checks.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.14"]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install pinned tools
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Format
+        run: python -m ruff format --check src tests
+      - name: Lint
+        run: python -m ruff check --ignore-noqa src tests
+      - name: Types
+        run: python -m mypy --config-file mypy.ini src tests
+      - name: Tests
+        run: python -m unittest discover -s tests -t .
+
+  process-checks:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Lint exceptions registered and unexpired (GEN-7)
+        run: python -m dev_process_tools suppressions .
+      - name: Links and section references (PRC-21)
+        run: python -m dev_process_tools links .
+      - name: Document size (PRC-21)
+        run: python -m dev_process_tools size . --tier lite
+      - name: No AI attribution in commits (PRC-20)
+        if: github.event_name == 'pull_request'
+        run: python -m dev_process_tools attribution --range "origin/${BASE_REF}..HEAD"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+      - name: No AI attribution in PR text (PRC-20)
+        if: github.event_name == 'pull_request'
+        run: |
+          printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
+          python -m dev_process_tools attribution --text "$RUNNER_TEMP/pr.txt"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+      - name: No weakened tests (PRC-11)
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'test-change-approved')
+        run: python -m dev_process_tools test-weakening "origin/${BASE_REF}" HEAD
+        env:
+          BASE_REF: ${{ github.base_ref }}

@@ -1,0 +1,11 @@
+# Project ruff configuration: the coding-guidelines v0.3.0 baseline (ruff-baseline.toml).
+# This table replaces the baseline's per-file-ignores, so the baseline entries are repeated.
+# Every other entry loosens the baseline and is registered in lint-suppressions.yaml (§6).
+extend = "ruff-baseline.toml"
+src = ["src", "tests"]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S101", "PLR2004"]
+"**/test_*.py" = ["S101", "PLR2004"]
+"src/dev_process_tools/git.py" = ["S603"]
+"tests/git_fixture.py" = ["S603"]

@@ -1,0 +1,72 @@
+# dev-process-tools
+
+Process checks for AI-agent-driven development: each one enforces a rule of the software-development-guidelines enforcement map, so the rule fails CI instead of relying on goodwill.
+
+**Version:** 0.1.0 (2026-10-09). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
+
+## Checks
+
+| Command | Rule | Fails when |
+|---|---|---|
+| `attribution --range BASE..HEAD` / `--text FILE` / `--commit-msg FILE` | PRC-20 | A commit message or PR text attributes work to an AI (co-author trailer, "generated with" footer, tool links) |
+| `brief-paths BRIEF BASE HEAD` | PRC-03 | The branch changes a file outside the brief's `Allowed paths` row |
+| `test-weakening BASE HEAD` | PRC-11 | A test file is deleted, a skip or focus marker is added, or test assertions fall |
+| `size [ROOT] [--tier lite\|full] [--report] [--explained]` | PRC-21 | A document passes a hard limit, a requirement row passes 60 words, or an always-loaded file passes its soft limit |
+| `links [ROOT]` | PRC-21 | A relative link or a `§` section reference does not resolve |
+| `suppressions [ROOT]` | GEN-7 | A `lint-suppressions.yaml` entry is incomplete, expired or names a missing path, or a ruff per-file ignore loosens the baseline without an entry |
+
+Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.12 or later, standard library only.
+
+## Use in a repository
+
+**In CI (recommended):** call the reusable workflow, pinned to a tag.
+
+```yaml
+# .github/workflows/process.yml
+on: pull_request
+jobs:
+  process:
+    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.0
+    with:
+      tier: full          # or lite
+      tools-ref: v0.1.0   # same tag as in uses:
+    secrets:
+      tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }}
+```
+
+Because this repository is private: in its Settings → Actions → General → Access, allow repositories owned by `vtpl1`; and give callers a `DEV_PROCESS_TOOLS_TOKEN` secret with read access to it. The `brief-paths` step finds `docs/briefs/<task-id>.md` from a branch named `<prefix>/<task-id>-<slug>`; set `brief-dir` if briefs live elsewhere. The label `test-change-approved` (applied by a human) skips the test-weakening step.
+
+**Locally and as a git hook:**
+
+```sh
+git clone --branch v0.1.0 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
+export PYTHONPATH=../dev-process-tools/src
+python -m dev_process_tools attribution --range origin/main..HEAD
+# .git/hooks/commit-msg:
+#   PYTHONPATH=../dev-process-tools/src python -m dev_process_tools attribution --commit-msg "$1"
+```
+
+## Development
+
+```sh
+python -m pip install --require-hashes -r requirements-dev.txt   # ruff and mypy, pinned with hashes
+export PYTHONPATH=src
+python -m ruff format --check src tests
+python -m ruff check --ignore-noqa src tests
+python -m mypy --config-file mypy.ini src tests
+python -m unittest discover -s tests -t .
+```
+
+Lint configuration is the coding-guidelines baseline (`ruff-baseline.toml`, `mypy.ini`), unchanged; every exception is in `lint-suppressions.yaml`. Rules for agents working here: [AGENTS.md](AGENTS.md).
+
+## Roadmap
+
+| Version | Adds |
+|---|---|
+| 0.2.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
+| 0.3.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
+| later | Ledger completeness (PRC-25), rework counting (PRC-26), brief load budget (PRC-29), verifier family check (PRC-09) |
+
+## Versioning
+
+Semantic versioning. A new check or a stricter check is MINOR; a fix is PATCH; removing or loosening a check is MAJOR. Every change is recorded in [CHANGELOG.md](CHANGELOG.md). Callers pin a tag and upgrade deliberately.
