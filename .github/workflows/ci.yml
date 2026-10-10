@@ -48,27 +48,23 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - name: Lint exceptions registered and unexpired (GEN-7)
-        run: python -m dev_process_tools suppressions .
-      - name: Links and section references (PRC-21)
-        run: python -m dev_process_tools links .
-      - name: Document size (PRC-21)
-        run: python -m dev_process_tools size . --tier lite
-      - name: No AI attribution in commits (PRC-20)
-        if: github.event_name == 'pull_request'
-        run: python -m dev_process_tools attribution --range "origin/${BASE_REF}..HEAD"
-        env:
-          BASE_REF: ${{ github.base_ref }}
-      - name: No AI attribution in PR text (PRC-20)
+      - name: Process checks on a pull request (same command callers and local runs use)
         if: github.event_name == 'pull_request'
         run: |
           printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
-          python -m dev_process_tools attribution --text "$RUNNER_TEMP/pr.txt"
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-      - name: No weakened tests (PRC-11)
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'test-change-approved')
-        run: python -m dev_process_tools test-weakening "origin/${BASE_REF}" HEAD
+          skip=()
+          if [ "$TEST_CHANGE_APPROVED" = "true" ]; then skip=(--skip-test-weakening); fi
+          python -m dev_process_tools ci --base "origin/${BASE_REF}" --head-ref "$HEAD_REF" \
+            --pr-text "$RUNNER_TEMP/pr.txt" --tier lite "${skip[@]}"
         env:
           BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          TEST_CHANGE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'test-change-approved') }}
+      - name: Document checks on main (GEN-7, PRC-21)
+        if: github.event_name == 'push'
+        run: |
+          python -m dev_process_tools suppressions .
+          python -m dev_process_tools links .
+          python -m dev_process_tools size . --tier lite

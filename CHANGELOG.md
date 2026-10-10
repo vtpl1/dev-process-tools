@@ -2,6 +2,12 @@
 
 > Every change to a check, its rule or its behaviour, newest first. Versioning: [README](README.md#versioning).
 
+## 0.2.0 (2026-10-10)
+
+- New `ci` command: every process check of a pull request in one command, with the same steps and skip rules as the reusable workflow. `--merge` checks the merge of the PR head into its base in a temporary worktree, as `actions/checkout` does for `pull_request`, so a PR can be checked locally when GitHub Actions cannot run.
+- `process-checks.yml` now runs `python -m dev_process_tools ci`, so local and CI runs cannot drift apart.
+- Roadmap: the VRTCX extraction moves to 0.3.0.
+
 ## 0.1.1 (2026-10-09)
 
 - Fixed: `links` no longer reads links, `§` references or numbered headings inside fenced code blocks or inline code spans, so documented examples such as `[file](path) §n` are not reported as broken. Found by the first run on software-development-guidelines.

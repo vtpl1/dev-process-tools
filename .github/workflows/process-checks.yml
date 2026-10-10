@@ -4,8 +4,8 @@
 #   on: pull_request
 #   jobs:
 #     process:
-#       uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.1
-#       with: { tier: full, tools-ref: v0.1.1 }
+#       uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.2.0
+#       with: { tier: full, tools-ref: v0.2.0 }
 #       secrets: { tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }} }
 name: process-checks
 
@@ -27,7 +27,7 @@ on:
       tools-ref:
         description: "Tag of dev-process-tools to run; keep equal to the tag in uses:"
         type: string
-        default: v0.1.1
+        default: v0.2.0
     secrets:
       tools-token:
         description: "Read access to vtpl1/dev-process-tools (private)"
@@ -56,38 +56,19 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - name: No AI attribution in commits (PRC-20)
-        run: python -m dev_process_tools attribution --range "origin/${BASE_REF}..HEAD"
-      - name: No AI attribution in PR text (PRC-20)
+      - name: Process checks (python -m dev_process_tools ci; same command runs locally)
         run: |
           printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
-          python -m dev_process_tools attribution --text "$RUNNER_TEMP/pr.txt"
+          skip=()
+          if [ "$TEST_CHANGE_APPROVED" = "true" ]; then skip=(--skip-test-weakening); fi
+          python -m dev_process_tools ci --base "origin/${BASE_REF}" --head-ref "$HEAD_REF" \
+            --pr-text "$RUNNER_TEMP/pr.txt" --tier "$TIER" --docs-root "$DOCS_ROOT" \
+            --brief-dir "$BRIEF_DIR" "${skip[@]}"
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
-      - name: Changes inside the brief's allowed paths (PRC-03)
-        run: |
-          task_id="$(printf '%s' "$HEAD_REF" | sed -nE 's#^[a-z]+/([A-Z]+[0-9]*-[0-9]+)-.*#\1#p')"
-          brief="${BRIEF_DIR}/${task_id}.md"
-          if [ -z "$task_id" ] || [ ! -f "$brief" ]; then
-            echo "::notice::no brief found for branch ${HEAD_REF}; allowed-paths check skipped"
-            exit 0
-          fi
-          python -m dev_process_tools brief-paths "$brief" "origin/${BASE_REF}" HEAD
-        env:
           HEAD_REF: ${{ github.head_ref }}
-          BRIEF_DIR: ${{ inputs.brief-dir }}
-      - name: No weakened tests (PRC-11)
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'test-change-approved') }}
-        run: python -m dev_process_tools test-weakening "origin/${BASE_REF}" HEAD
-      - name: Document size (PRC-21)
-        run: python -m dev_process_tools size "$DOCS_ROOT" --tier "$TIER"
-        env:
-          DOCS_ROOT: ${{ inputs.docs-root }}
           TIER: ${{ inputs.tier }}
-      - name: Links and section references (PRC-21)
-        run: python -m dev_process_tools links "$DOCS_ROOT"
-        env:
           DOCS_ROOT: ${{ inputs.docs-root }}
-      - name: Lint exceptions registered and unexpired (GEN-7)
-        run: python -m dev_process_tools suppressions .
+          BRIEF_DIR: ${{ inputs.brief-dir }}
+          TEST_CHANGE_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'test-change-approved') }}
