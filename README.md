@@ -2,7 +2,7 @@
 
 Process checks for AI-agent-driven development: each one enforces a rule of the software-development-guidelines enforcement map, so the rule fails CI instead of relying on goodwill.
 
-**Version:** 0.1.1 (2026-10-09). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
+**Version:** 0.2.0 (2026-10-10). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
 
 ## Checks
 
@@ -14,6 +14,7 @@ Process checks for AI-agent-driven development: each one enforces a rule of the 
 | `size [ROOT] [--tier lite\|full] [--report] [--explained]` | PRC-21 | A document passes a hard limit, a requirement row passes 60 words, or an always-loaded file passes its soft limit |
 | `links [ROOT]` | PRC-21 | A relative link or a `§` section reference does not resolve |
 | `suppressions [ROOT]` | GEN-7 | A `lint-suppressions.yaml` entry is incomplete, expired or names a missing path, or a ruff per-file ignore loosens the baseline without an entry |
+| `ci --base REF [--merge --head REF] [--head-ref BRANCH] [--pr-text FILE] [--tier T] [--docs-root D] [--brief-dir D] [--skip-test-weakening]` | all of the above | Any step of a pull request's process checks fails; this is the command `process-checks.yml` runs |
 
 Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.12 or later, standard library only.
 
@@ -26,10 +27,10 @@ Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.1
 on: pull_request
 jobs:
   process:
-    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.1.1
+    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.2.0
     with:
       tier: full          # or lite
-      tools-ref: v0.1.1   # same tag as in uses:
+      tools-ref: v0.2.0   # same tag as in uses:
     secrets:
       tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }}
 ```
@@ -39,12 +40,26 @@ Because this repository is private: in its Settings → Actions → General → 
 **Locally and as a git hook:**
 
 ```sh
-git clone --branch v0.1.1 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
+git clone --branch v0.2.0 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
 export PYTHONPATH=../dev-process-tools/src
 python -m dev_process_tools attribution --range origin/main..HEAD
 # .git/hooks/commit-msg:
 #   PYTHONPATH=../dev-process-tools/src python -m dev_process_tools attribution --commit-msg "$1"
 ```
+
+## Run a pull request's CI locally
+
+The same command the reusable workflow runs, on the merge of the PR into its base, as GitHub checks it out:
+
+```sh
+export PYTHONPATH=../dev-process-tools/src
+gh pr view <number> --json title,body --jq '.title + "\n\n" + .body' > pr.txt
+git fetch origin
+python -m dev_process_tools ci --merge --base origin/main --head origin/<branch> \
+  --head-ref <branch> --pr-text pr.txt --tier lite
+```
+
+It prints one `PASS`, `FAIL` or `SKIP` line per step, with the commit checked and its base, and exits `1` on any failure. The merge is made in a temporary worktree that is removed afterwards; the repository's own checkout is not touched. Add `--skip-test-weakening` only when a human has applied the `test-change-approved` label. Without `--merge`, the steps run on the current checkout against `--base`.
 
 ## Development
 
@@ -63,8 +78,8 @@ Lint configuration is the coding-guidelines baseline (`ruff-baseline.toml`, `myp
 
 | Version | Adds |
 |---|---|
-| 0.2.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
-| 0.3.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
+| 0.3.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
+| 0.4.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
 | later | Ledger completeness (PRC-25), rework counting (PRC-26), brief load budget (PRC-29), verifier family check (PRC-09) |
 
 ## Versioning

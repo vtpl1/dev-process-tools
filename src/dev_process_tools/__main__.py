@@ -9,7 +9,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from dev_process_tools import attribution, brief_paths, links, size, suppressions, weakening
+from dev_process_tools import attribution, brief_paths, ci, links, size, suppressions, weakening
 from dev_process_tools.findings import Finding, Level, ToolError, has_failures
 
 __all__ = ["main"]
@@ -47,9 +47,42 @@ def _links(arguments: argparse.Namespace) -> list[Finding]:
     return links.check_tree(arguments.root)
 
 
+def _today() -> datetime.date:
+    return datetime.datetime.now(datetime.UTC).date()
+
+
 def _suppressions(arguments: argparse.Namespace) -> list[Finding]:
-    today = datetime.datetime.now(datetime.UTC).date()
-    return suppressions.check(arguments.root, today)
+    return suppressions.check(arguments.root, _today())
+
+
+def _ci(arguments: argparse.Namespace) -> list[Finding]:
+    options = ci.CiOptions(
+        base=arguments.base,
+        head=arguments.head,
+        head_ref=arguments.head_ref,
+        pr_text=arguments.pr_text,
+        tier=size.Tier(arguments.tier),
+        docs_root=arguments.docs_root,
+        brief_dir=arguments.brief_dir,
+        skip_test_weakening=arguments.skip_test_weakening,
+        today=_today(),
+    )
+    return ci.run(arguments.repository, options, merge=arguments.merge)
+
+
+def _add_ci(commands: Subcommands) -> None:
+    parser = commands.add_parser("ci", help="every process check of a PR, as process-checks.yml")
+    parser.add_argument("--base", required=True, help="base branch or commit, e.g. origin/main")
+    parser.add_argument("--head", default="HEAD", help="PR head; used with --merge")
+    parser.add_argument("--merge", action="store_true", help="check the merge of head into base")
+    parser.add_argument("--head-ref", default="", help="PR branch name; finds the task brief")
+    parser.add_argument("--pr-text", type=Path, help="file holding the PR title and body")
+    parser.add_argument("--tier", choices=[tier.value for tier in size.Tier], default="full")
+    parser.add_argument("--docs-root", default=".")
+    parser.add_argument("--brief-dir", default="docs/briefs")
+    parser.add_argument("--skip-test-weakening", action="store_true", help="human-approved")
+    parser.add_argument("--repository", type=Path, default=Path())
+    parser.set_defaults(handler=_ci)
 
 
 def _add_attribution(commands: Subcommands) -> None:
@@ -99,6 +132,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_attribution(commands)
     _add_diff_checks(commands)
     _add_document_checks(commands)
+    _add_ci(commands)
     return parser
 
 
