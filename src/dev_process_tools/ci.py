@@ -15,6 +15,7 @@ from dev_process_tools.findings import Finding, Level
 from dev_process_tools.git import merged_worktree, resolve_commit
 
 __all__ = [
+    "APPROVED_TEST_CHANGE_REASON",
     "BRIEF_PATHS",
     "COMMIT_ATTRIBUTION",
     "LINKS",
@@ -43,6 +44,7 @@ BRIEF_PATHS = "Changes inside the brief's allowed paths"
 TEST_WEAKENING = "No weakened tests"
 LINKS = "Links and section references"
 SUPPRESSIONS = "Lint exceptions registered and unexpired"
+APPROVED_TEST_CHANGE_REASON = "test change approved by a human"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,7 +140,7 @@ def _brief_paths(root: Path, options: CiOptions, base: str) -> StepResult:
 def _test_weakening(root: Path, options: CiOptions, base: str) -> StepResult:
     name = TEST_WEAKENING
     if options.skip_test_weakening:
-        return StepResult(name, weakening.RULE, [], "test change approved by a human")
+        return StepResult(name, weakening.RULE, [], APPROVED_TEST_CHANGE_REASON)
     return StepResult(name, weakening.RULE, weakening.check(base, "HEAD", root))
 
 

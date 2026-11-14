@@ -9,7 +9,7 @@ from types import TracebackType
 from typing import Self
 from unittest import mock
 
-from dev_process_tools import __version__, attest, ci, size
+from dev_process_tools import __version__, attest, ci, size, suppressions
 from dev_process_tools.__main__ import main
 from dev_process_tools.findings import Finding, Level
 from dev_process_tools.git import merge_tree, resolve_commit, run_program
@@ -31,11 +31,12 @@ class FakeGitHub:
     def __init__(self, pull_request: PullRequest, login: str = SIGNER) -> None:
         self.pr = pull_request
         self.user = login
+        self.name = "org/repo"
         self.posted: list[Comment] = []
         self.statuses: list[tuple[str, str, str]] = []
 
     def repository(self) -> str:
-        return "org/repo"
+        return self.name
 
     def login(self) -> str:
         return self.user
@@ -125,9 +126,13 @@ def _attest(repository: GitFixture, github: FakeGitHub, key: str) -> list[Findin
 
 
 def _verify(
-    repository: GitFixture, github: FakeGitHub, tier: size.Tier = size.Tier.FULL
+    repository: GitFixture,
+    github: FakeGitHub,
+    tier: size.Tier = size.Tier.FULL,
+    today: datetime.date = TODAY,
 ) -> list[Finding]:
-    return attest.verify(attest.VerifyRequest(7, ALLOWED_SIGNERS, tier), github, repository.root)
+    request = attest.VerifyRequest(7, ALLOWED_SIGNERS, tier, today=today)
+    return attest.verify(request, github, repository.root)
 
 
 def _sign_run(repository: GitFixture, github: FakeGitHub, key: str, options: ci.CiOptions) -> None:
@@ -151,6 +156,8 @@ def _sign_run(repository: GitFixture, github: FakeGitHub, key: str, options: ci.
         "docs_root": options.docs_root,
         "brief_dir": options.brief_dir,
         "test_change_approved": options.skip_test_weakening,
+        "pr_text_sha256": attest.text_digest(github.pr.text),
+        "date": options.today.isoformat(),
         "tools_version": __version__,
         "tier": options.tier.value,
         "steps": steps,
@@ -297,7 +304,8 @@ class VerifyTest(unittest.TestCase):
             _attest(repository, github, mallory)
             findings = _verify(repository, github)
         self.assertEqual(len(github.posted), 1)
-        self.assertIn("signature by 'mallory'", _failures(findings)[0])
+        self.assertIn("no attestation for head", _failures(findings)[0])
+        self.assertIn("ignored 1 comment(s)", _failures(findings)[0])
 
     def test_newer_comment_by_another_author_is_ignored(self) -> None:
         with GitFixture() as repository, Keys() as keys:
@@ -397,7 +405,9 @@ class VerifyTest(unittest.TestCase):
             _pull_request(repository, keys.allowed_signers({SIGNER: key}))
             github = FakeGitHub(_current(repository))
             _attest(repository, github, key)
-            request = attest.VerifyRequest(7, ALLOWED_SIGNERS, size.Tier.FULL, "sha256:abc")
+            request = attest.VerifyRequest(
+                7, ALLOWED_SIGNERS, size.Tier.FULL, "sha256:abc", today=TODAY
+            )
             findings = attest.verify(request, github, repository.root)
         self.assertIn("container_digest", _failures(findings)[0])
 
@@ -515,7 +525,13 @@ class PullRequestInputsTest(unittest.TestCase):
         self.assertIs(attestation.payload["test_change_approved"], True)
         self.assertEqual(labelled, [])
         message = f"step {ci.TEST_WEAKENING!r} is skipped but the PR has no "
-        self.assertEqual(unlabelled, [message + "'test-change-approved' label"])
+        self.assertEqual(
+            unlabelled,
+            [
+                "test_change_approved is True in the attestation, expected False",
+                message + "'test-change-approved' label",
+            ],
+        )
 
     def test_brief_failure_cannot_be_attested(self) -> None:
         """Probe: the head ref comes from the PR, so the brief's FAIL is found and not attested."""
@@ -667,7 +683,12 @@ class SkipVerifyTest(unittest.TestCase):
             github = FakeGitHub(_current(repository))
             _attest(repository, github, key)
             request = attest.VerifyRequest(
-                7, ALLOWED_SIGNERS, size.Tier.FULL, docs_root="docs", brief_dir="briefs"
+                7,
+                ALLOWED_SIGNERS,
+                size.Tier.FULL,
+                docs_root="docs",
+                brief_dir="briefs",
+                today=TODAY,
             )
             failures = _failures(attest.verify(request, github, repository.root))
         self.assertEqual(
@@ -712,6 +733,224 @@ class StepsAndTierVerifyTest(unittest.TestCase):
             with self.subTest(variant):
                 self.assertEqual(len(failures), 1)
                 self.assertTrue(failures[0].startswith("steps are "))
+
+
+def _attested(repository: GitFixture, keys: Keys, register: str = "") -> FakeGitHub:
+    """Attest a clean PR, with `register` as `lint-suppressions.yaml` on main, and return it."""
+    key = keys.generate("alice")
+    if register:
+        repository.write(suppressions.REGISTER, register)
+    _pull_request(repository, keys.allowed_signers({SIGNER: key}))
+    github = FakeGitHub(_current(repository))
+    _attest(repository, github, key)
+    return github
+
+
+class BindingTest(unittest.TestCase):
+    """Each input bound by the brief's binding rule, changed after attesting, fails verify.
+
+    Base, head, tier, tools version, docs root, brief dir and the container digest given
+    to the verifier are covered in `VerifyTest`, `SkipVerifyTest` and
+    `StepsAndTierVerifyTest`.
+    """
+
+    def test_valid_attestation_records_the_pr_text_and_date(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys)
+            failures = _failures(_verify(repository, github))
+        attestation = attest.parse_comment(github.posted[0])
+        assert attestation is not None
+        self.assertEqual(failures, [])
+        self.assertEqual(attestation.payload["pr_text_sha256"], attest.text_digest(PR_TEXT))
+        self.assertEqual(attestation.payload["date"], "2026-10-10")
+
+    def test_changed_repository_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys)
+            github.name = "org/fork"
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(
+            failures, ["repository is 'org/repo' in the attestation, expected 'org/fork'"]
+        )
+
+    def test_other_pr_number_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys)
+            request = attest.VerifyRequest(8, ALLOWED_SIGNERS, size.Tier.FULL, today=TODAY)
+            failures = _failures(attest.verify(request, github, repository.root))
+        self.assertEqual(failures, ["pr is 7 in the attestation, expected 8"])
+
+    def test_other_merge_tree_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            key = keys.generate("alice")
+            _pull_request(repository, keys.allowed_signers({SIGNER: key}))
+            github = FakeGitHub(_current(repository))
+            _attest(repository, github, key)
+            _repost(github, key, {"merge_tree": "0" * 40})
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(len(failures), 1)
+        self.assertTrue(failures[0].startswith(f"merge_tree is {'0' * 40!r}"))
+
+    def test_changed_head_ref_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys)
+            github.pr = replace(github.pr, head_ref="impl/T-001-y")
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(
+            failures[0], f"head_ref is {BRANCH!r} in the attestation, expected 'impl/T-001-y'"
+        )
+
+    def test_changed_pr_text_fails(self) -> None:
+        """Round-3 probe: an AI co-author line added to the body after attesting fails."""
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys)
+            text = PR_TEXT + "\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
+            github.pr = replace(github.pr, text=text)
+            findings = _verify(repository, github)
+            with attest.pr_options(github.pr, _options()) as options:
+                now = ci.report(repository.root, options, merge=True)
+        self.assertIn((ci.PR_TEXT_ATTRIBUTION, "FAIL", ""), now.verdicts)
+        self.assertEqual(
+            _failures(findings),
+            [
+                f"pr_text_sha256 is {attest.text_digest(PR_TEXT)!r} in the attestation, "
+                f"expected {attest.text_digest(text)!r}"
+            ],
+        )
+
+    def test_label_added_after_attesting_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys)
+            github.pr = replace(github.pr, labels=(attest.APPROVAL_LABEL,))
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(
+            failures,
+            [
+                "test_change_approved is False in the attestation, expected True",
+                f"step {ci.TEST_WEAKENING!r} is 'PASS', but the 'test-change-approved' label "
+                "skips it",
+            ],
+        )
+
+    def test_container_digest_left_out_by_the_verifier_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            key = keys.generate("alice")
+            _pull_request(repository, keys.allowed_signers({SIGNER: key}))
+            github = FakeGitHub(_current(repository))
+            with attest.pr_options(github.pr, _options()) as options:
+                report = ci.report(repository.root, options, merge=True)
+                request = attest.AttestRequest(7, key, "sha256:abc", NOW)
+                attest.attest(report, request, github, repository.root)
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(
+            failures, ["container_digest is 'sha256:abc' in the attestation, expected 'none'"]
+        )
+
+    def test_changed_skip_reason_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            key = keys.generate("alice")
+            _pull_request(repository, keys.allowed_signers({SIGNER: key}))
+            github = FakeGitHub(replace(_current(repository), labels=(attest.APPROVAL_LABEL,)))
+            _attest(repository, github, key)
+            steps = _steps_with(github, ci.TEST_WEAKENING, result="SKIP", reason="trust me")
+            _repost(github, key, {"steps": steps})
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(
+            failures,
+            [
+                f"step {ci.TEST_WEAKENING!r} is skipped for 'trust me', "
+                "not for an approved test change"
+            ],
+        )
+
+    def test_skip_reason_on_a_pass_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            key = keys.generate("alice")
+            _pull_request(repository, keys.allowed_signers({SIGNER: key}))
+            github = FakeGitHub(_current(repository))
+            _attest(repository, github, key)
+            steps = _steps_with(github, ci.LINKS, result="PASS", reason="no docs")
+            _repost(github, key, {"steps": steps})
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(failures, [f"step {ci.LINKS!r} is 'PASS' but records a skip reason"])
+
+    def test_lint_exception_expired_after_attesting_fails(self) -> None:
+        """The date is an input of the lint-exception step that the brief did not list."""
+        register = (
+            "- path: README.md\n  linter: ruff S603\n  owner: process owner\n"
+            "  reason: synthetic\n  expires: 2026-10-15\n"
+        )
+        with GitFixture() as repository, Keys() as keys:
+            github = _attested(repository, keys, register)
+            before = _failures(_verify(repository, github, today=datetime.date(2026, 10, 15)))
+            after = _failures(_verify(repository, github, today=datetime.date(2026, 10, 16)))
+        attestation = attest.parse_comment(github.posted[0])
+        assert attestation is not None
+        steps = attestation.payload["steps"]
+        assert isinstance(steps, list)
+        self.assertIn({"name": ci.SUPPRESSIONS, "result": "PASS"}, steps)
+        self.assertEqual(before, [])
+        self.assertEqual(
+            after,
+            [
+                "lint-suppressions.yaml line 1: expires '2026-10-15' has expired by 2026-10-16; "
+                "the run was on 2026-10-10"
+            ],
+        )
+
+    def test_missing_date_fails(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            key = keys.generate("alice")
+            _pull_request(repository, keys.allowed_signers({SIGNER: key}))
+            github = FakeGitHub(_current(repository))
+            _attest(repository, github, key)
+            _repost(github, key, {"date": None})
+            failures = _failures(_verify(repository, github))
+        self.assertEqual(failures, ["date is None in the attestation, not an ISO date"])
+
+
+def _foreign_comment(github: FakeGitHub, keys: Keys, kind: str) -> tuple[str, str]:
+    """Return (author, body) of a comment that must not count, made from the first one."""
+    first = attest.parse_comment(github.posted[0])
+    assert first is not None
+    as_mallory = attest.canonical({**first.payload, "signer": "mallory"})
+    if kind == "forged":
+        failed = first.payload_text.replace('"PASS"', '"FAIL"', 1)
+        return "mallory", attest.comment_body(failed.replace(SIGNER, "mallory"), first.signature)
+    if kind == "copied":
+        return "mallory", github.posted[0].body
+    if kind == "unsigned":
+        return SIGNER, attest.comment_body(first.payload_text, "")
+    signature = attest.sign(as_mallory, keys.generate("mallory"), Path())
+    return "mallory", attest.comment_body(as_mallory, signature)
+
+
+class ForeignCommentTest(unittest.TestCase):
+    """Comments that fail rule 2 neither pass nor block a valid attestation (round-3 #2)."""
+
+    KINDS = ("forged", "copied", "unsigned", "unknown signer")
+
+    def test_foreign_comment_does_not_block_a_valid_attestation(self) -> None:
+        for kind in self.KINDS:
+            with self.subTest(kind), GitFixture() as repository, Keys() as keys:
+                github = _attested(repository, keys)
+                github.post_as(*_foreign_comment(github, keys, kind))
+                findings = _verify(repository, github)
+                self.assertEqual(_failures(findings), [])
+                self.assertEqual(findings[0].location, github.posted[0].url)
+                self.assertEqual(len(github.posted), 2)
+
+    def test_foreign_comment_alone_does_not_pass(self) -> None:
+        for kind in self.KINDS:
+            with self.subTest(kind), GitFixture() as repository, Keys() as keys:
+                github = _attested(repository, keys)
+                author, body = _foreign_comment(github, keys, kind)
+                github.posted = []
+                github.post_as(author, body)
+                failures = _failures(_verify(repository, github))
+                self.assertEqual(len(failures), 1)
+                self.assertTrue(failures[0].startswith("no attestation for head"))
+                self.assertIn("ignored 1 comment(s)", failures[0])
 
 
 class AttestCommandLineTest(unittest.TestCase):

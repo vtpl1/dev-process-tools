@@ -9,15 +9,18 @@ from pathlib import Path
 from dev_process_tools.findings import Finding, Level
 
 __all__ = [
+    "REGISTER",
     "REQUIRED_FIELDS",
     "RULE",
     "Suppression",
     "check",
+    "expired_entries",
     "parse_suppressions",
     "unregistered_ruff_ignores",
 ]
 
 RULE = "GEN-7"
+REGISTER = "lint-suppressions.yaml"
 REQUIRED_FIELDS = ("path", "linter", "owner", "reason", "expires")
 _ENTRY_START = re.compile(r"^-\s+(\w+):\s*(.*)$")
 _ENTRY_FIELD = re.compile(r"^\s+(\w+):\s*(.*)$")
@@ -63,6 +66,23 @@ def _entry_findings(entry: Suppression, repository: Path, today: datetime.date) 
     return findings
 
 
+def expired_entries(text: str, today: datetime.date) -> list[str]:
+    """Return `line N: expires D` for each entry of register `text` expired on `today`.
+
+    An entry whose expiry date is missing or not an ISO date counts as expired.
+    """
+    expired = []
+    for entry in parse_suppressions(text):
+        expires = entry.fields.get("expires", "")
+        try:
+            current = datetime.date.fromisoformat(expires) >= today
+        except ValueError:
+            current = False
+        if not current:
+            expired.append(f"line {entry.line}: expires {expires!r}")
+    return expired
+
+
 def _per_file_ignores(ruff_config: str) -> set[tuple[str, str]]:
     table = tomllib.loads(ruff_config).get("lint", {}).get("per-file-ignores", {})
     return {(path, rule) for path, rules in table.items() for rule in rules}
@@ -105,7 +125,7 @@ def _ruff_findings(repository: Path, entries: list[Suppression]) -> list[Finding
 
 def check(repository: Path, today: datetime.date) -> list[Finding]:
     """Return failures for incomplete, expired or unused entries and unregistered ruff ignores."""
-    register = repository / "lint-suppressions.yaml"
+    register = repository / REGISTER
     entries = parse_suppressions(register.read_text(encoding="utf-8")) if register.exists() else []
     findings = []
     for entry in entries:

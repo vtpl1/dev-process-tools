@@ -123,6 +123,7 @@ def _attest_verify(arguments: argparse.Namespace) -> list[Finding]:
         container_digest=arguments.container_digest,
         docs_root=arguments.docs_root,
         brief_dir=arguments.brief_dir,
+        today=_today(),
     )
     return attest.verify(request, GhCli(arguments.repository), arguments.repository)
 
@@ -162,7 +163,9 @@ def _add_attest_verify(commands: Subcommands) -> None:
     )
     parser.add_argument("--docs-root", default=".", help="the docs root ci uses")
     parser.add_argument("--brief-dir", default="docs/briefs", help="the brief dir ci uses")
-    parser.add_argument("--container-digest", default="", help="the pinned dev container digest")
+    parser.add_argument(
+        "--container-digest", default="", help="the pinned dev container digest; default none"
+    )
     parser.add_argument("--repository", type=Path, default=Path())
     parser.set_defaults(handler=_attest_verify)
 
