@@ -8,7 +8,17 @@ from typing import Protocol
 from dev_process_tools.findings import ToolError
 from dev_process_tools.git import run_program
 
-__all__ = ["Comment", "GhCli", "GitHub", "GitHubResponseError", "PullRequest", "pull_request_text"]
+__all__ = [
+    "Comment",
+    "GhCli",
+    "GitHub",
+    "GitHubResponseError",
+    "MergeGitHub",
+    "MergeState",
+    "PullRequest",
+    "Review",
+    "pull_request_text",
+]
 
 
 class GitHubResponseError(ToolError):
@@ -43,6 +53,26 @@ class Comment:
     author: str
 
 
+@dataclass(frozen=True, slots=True)
+class Review:
+    """One submitted PR review: its author's login, state and the commit it reviewed."""
+
+    author: str
+    state: str
+    commit_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class MergeState:
+    """Who opened a pull request, and GitHub's `mergeable` answer for it.
+
+    `mergeable` is `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (not yet computed).
+    """
+
+    author: str
+    mergeable: str
+
+
 class GitHub(Protocol):
     """The GitHub operations the checks need."""
 
@@ -71,6 +101,26 @@ class GitHub(Protocol):
         ...
 
 
+class MergeGitHub(GitHub, Protocol):
+    """The further GitHub operations the merge gate needs."""
+
+    def merge_state(self, number: int) -> MergeState:
+        """Return the PR author's login and whether the PR can be merged."""
+        ...
+
+    def reviews(self, number: int) -> list[Review]:
+        """Return the PR's submitted reviews, oldest first."""
+        ...
+
+    def team_members(self, organisation: str, team: str) -> list[str]:
+        """Return the logins of the members of `organisation/team`."""
+        ...
+
+    def merge(self, number: int, head_sha: str, body: str) -> None:
+        """Merge the PR with a merge commit, only if its head is still `head_sha`."""
+        ...
+
+
 def _object(text: str, what: str) -> dict[str, object]:
     value = json.loads(text)
     if not isinstance(value, dict):
@@ -93,6 +143,12 @@ def _labels(value: object, what: str) -> tuple[str, ...]:
             raise GitHubResponseError(what)
         names.append(_text(label.get("name"), what))
     return tuple(names)
+
+
+def _login(user: object, what: str) -> str:
+    if not isinstance(user, dict):
+        raise GitHubResponseError(what)
+    return _text(user.get("login"), what)
 
 
 def pull_request_text(title: str, body: str) -> str:
@@ -135,25 +191,29 @@ class GhCli:
             _labels(fields.get("labels"), what),
         )
 
-    def comments(self, number: int) -> list[Comment]:
-        what = f"comments of pull request {number}"
-        path = f"repos/{self.repository()}/issues/{number}/comments"
+    def _items(self, path: str, what: str) -> list[dict[str, object]]:
+        """Return every item of a paginated list endpoint."""
         pages = json.loads(self._gh(["api", path, "--paginate", "--slurp"]))
         if not isinstance(pages, list):
             raise GitHubResponseError(what)
-        comments = []
+        items = []
         for page in pages:
             if not isinstance(page, list):
                 raise GitHubResponseError(what)
             for item in page:
                 if not isinstance(item, dict):
                     raise GitHubResponseError(what)
-                user = item.get("user")
-                if not isinstance(user, dict):
-                    raise GitHubResponseError(what)
-                url = _text(item.get("html_url"), what)
-                body = _text(item.get("body"), what)
-                comments.append(Comment(url, body, _text(user.get("login"), what)))
+                items.append(item)
+        return items
+
+    def comments(self, number: int) -> list[Comment]:
+        what = f"comments of pull request {number}"
+        path = f"repos/{self.repository()}/issues/{number}/comments"
+        comments = []
+        for item in self._items(path, what):
+            url = _text(item.get("html_url"), what)
+            body = _text(item.get("body"), what)
+            comments.append(Comment(url, body, _login(item.get("user"), what)))
         return comments
 
     def post_comment(self, number: int, body: str) -> str:
@@ -170,3 +230,33 @@ class GhCli:
             "description": description,
         }
         self._gh(["api", path, "--input", "-"], json.dumps(fields))
+
+    def merge_state(self, number: int) -> MergeState:
+        what = f"pull request {number}"
+        fields = _object(self._gh(["pr", "view", str(number), "--json", "author,mergeable"]), what)
+        return MergeState(_login(fields.get("author"), what), _text(fields.get("mergeable"), what))
+
+    def reviews(self, number: int) -> list[Review]:
+        what = f"reviews of pull request {number}"
+        path = f"repos/{self.repository()}/pulls/{number}/reviews"
+        reviews = []
+        for item in self._items(path, what):
+            if item.get("user") is None:
+                continue
+            reviews.append(
+                Review(
+                    _login(item.get("user"), what),
+                    _text(item.get("state"), what),
+                    _text(item.get("commit_id"), what),
+                )
+            )
+        return reviews
+
+    def team_members(self, organisation: str, team: str) -> list[str]:
+        what = f"members of {organisation}/{team}"
+        path = f"orgs/{organisation}/teams/{team}/members"
+        return [_text(item.get("login"), what) for item in self._items(path, what)]
+
+    def merge(self, number: int, head_sha: str, body: str) -> None:
+        arguments = ["pr", "merge", str(number), "--merge", "--match-head-commit", head_sha]
+        self._gh([*arguments, "--body", body])

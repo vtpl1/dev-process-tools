@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dev-process-tools"
-version = "0.3.0"
-description = "Process checks for AI-agent-driven development: attribution, allowed paths, test weakening, document size, links and attested local CI"
+version = "0.4.0"
+description = "Process checks for AI-agent-driven development: attribution, allowed paths, test weakening, document size, links, attested local CI and the merge gate"
 requires-python = ">=3.12"
 license = "LicenseRef-Proprietary"
 license-files = ["LICENSE"]

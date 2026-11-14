@@ -35,6 +35,7 @@ __all__ = [
     "Attestation",
     "AttestationRefusedError",
     "SigningKeyMissingError",
+    "Verification",
     "VerifyRequest",
     "attest",
     "canonical",
@@ -44,6 +45,7 @@ __all__ = [
     "sign",
     "signature_verifies",
     "text_digest",
+    "verification",
     "verify",
 ]
 
@@ -415,6 +417,14 @@ def _mismatches(
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class Verification:
+    """The findings of `verify`, and the attestation it judged (None when none counted)."""
+
+    findings: list[Finding]
+    attestation: Attestation | None
+
+
 def verify(request: VerifyRequest, github: GitHub, repository: Path) -> list[Finding]:
     """Check the newest attestation of the PR's current head against the PR as it is now.
 
@@ -422,6 +432,11 @@ def verify(request: VerifyRequest, github: GitHub, repository: Path) -> list[Fin
     count; any other comment is ignored and cannot block a valid one. Raises
     AllowedSignersMissingError when the PR's base commit has no allowed signers file.
     """
+    return verification(request, github, repository).findings
+
+
+def verification(request: VerifyRequest, github: GitHub, repository: Path) -> Verification:
+    """Run `verify` and also return the attestation it judged."""
     pull_request = github.pull_request(request.number)
     with tempfile.TemporaryDirectory(prefix="dev-process-tools-") as directory:
         allowed_signers = _allowed_signers_file(
@@ -436,7 +451,7 @@ def _verify(
     allowed_signers: Path,
     github: GitHub,
     repository: Path,
-) -> list[Finding]:
+) -> Verification:
     location = f"PR #{request.number}"
     found = [parse_comment(comment) for comment in github.comments(request.number)]
     attestations = [item for item in found if item is not None]
@@ -452,7 +467,7 @@ def _verify(
             )
         elif attestations:
             message += f"; the newest is for {attestations[-1].payload.get('head')}"
-        return [Finding(Level.FAIL, RULE, location, message)]
+        return Verification([Finding(Level.FAIL, RULE, location, message)], None)
     attestation = counted[-1]
     findings = []
     signer = attestation.payload.get("signer")
@@ -484,4 +499,4 @@ def _verify(
     if not findings:
         message = f"attestation of {pull_request.head_sha} by {signer} verified"
         findings.append(Finding(Level.INFO, RULE, attestation.url, message))
-    return findings
+    return Verification(findings, attestation)
