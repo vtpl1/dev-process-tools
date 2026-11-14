@@ -5,12 +5,23 @@ Exit 1 on any FAIL finding, 2 if a check cannot run.
 
 import argparse
 import datetime
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from dev_process_tools import attribution, brief_paths, ci, links, size, suppressions, weakening
+from dev_process_tools import (
+    attest,
+    attribution,
+    brief_paths,
+    ci,
+    links,
+    size,
+    suppressions,
+    weakening,
+)
 from dev_process_tools.findings import Finding, Level, ToolError, has_failures
+from dev_process_tools.github import GhCli
 
 __all__ = ["main"]
 
@@ -19,6 +30,28 @@ _EXIT_CANNOT_RUN = 2
 
 type Handler = Callable[[argparse.Namespace], list[Finding]]
 type Subcommands = argparse._SubParsersAction[argparse.ArgumentParser]
+
+
+class AttestUsageError(ToolError):
+    """`ci --attest` was given without `--merge` and `--pr`, or with an input the PR decides."""
+
+
+def _check_attest_usage(arguments: argparse.Namespace) -> None:
+    if arguments.pr is None or not arguments.merge:
+        message = "ci --attest needs --merge and --pr"
+        raise AttestUsageError(message)
+    given = [
+        flag
+        for flag, value in (
+            ("--head-ref", arguments.head_ref),
+            ("--pr-text", arguments.pr_text),
+            ("--skip-test-weakening", arguments.skip_test_weakening),
+        )
+        if value
+    ]
+    if given:
+        message = f"ci --attest takes {', '.join(given)} from the PR; do not pass it"
+        raise AttestUsageError(message)
 
 
 def _attribution(arguments: argparse.Namespace) -> list[Finding]:
@@ -67,7 +100,32 @@ def _ci(arguments: argparse.Namespace) -> list[Finding]:
         skip_test_weakening=arguments.skip_test_weakening,
         today=_today(),
     )
-    return ci.run(arguments.repository, options, merge=arguments.merge)
+    if not arguments.attest:
+        return ci.run(arguments.repository, options, merge=arguments.merge)
+    _check_attest_usage(arguments)
+    request = attest.AttestRequest(
+        number=arguments.pr,
+        key=arguments.key,
+        container_digest=os.environ.get("DEV_CONTAINER_DIGEST", ""),
+        now=datetime.datetime.now(datetime.UTC),
+    )
+    github = GhCli(arguments.repository)
+    with attest.pr_options(github.pull_request(arguments.pr), options) as pr_options:
+        report = ci.report(arguments.repository, pr_options, merge=True)
+        return [*report.findings, *attest.attest(report, request, github, arguments.repository)]
+
+
+def _attest_verify(arguments: argparse.Namespace) -> list[Finding]:
+    request = attest.VerifyRequest(
+        number=arguments.pr,
+        allowed_signers=arguments.allowed_signers,
+        tier=size.Tier(arguments.tier),
+        container_digest=arguments.container_digest,
+        docs_root=arguments.docs_root,
+        brief_dir=arguments.brief_dir,
+        today=_today(),
+    )
+    return attest.verify(request, GhCli(arguments.repository), arguments.repository)
 
 
 def _add_ci(commands: Subcommands) -> None:
@@ -75,14 +133,41 @@ def _add_ci(commands: Subcommands) -> None:
     parser.add_argument("--base", required=True, help="base branch or commit, e.g. origin/main")
     parser.add_argument("--head", default="HEAD", help="PR head; used with --merge")
     parser.add_argument("--merge", action="store_true", help="check the merge of head into base")
-    parser.add_argument("--head-ref", default="", help="PR branch name; finds the task brief")
-    parser.add_argument("--pr-text", type=Path, help="file holding the PR title and body")
+    parser.add_argument("--head-ref", default="", help="PR branch name; not with --attest")
+    parser.add_argument("--pr-text", type=Path, help="PR title and body file; not with --attest")
     parser.add_argument("--tier", choices=[tier.value for tier in size.Tier], default="full")
     parser.add_argument("--docs-root", default=".")
     parser.add_argument("--brief-dir", default="docs/briefs")
-    parser.add_argument("--skip-test-weakening", action="store_true", help="human-approved")
+    parser.add_argument(
+        "--skip-test-weakening", action="store_true", help="human-approved; not with --attest"
+    )
+    parser.add_argument("--attest", action="store_true", help="PRC-06: sign and post a pass")
+    parser.add_argument("--pr", type=int, help="pull request number; used with --attest")
+    parser.add_argument("--key", default="", help="SSH key; default git config user.signingkey")
     parser.add_argument("--repository", type=Path, default=Path())
     parser.set_defaults(handler=_ci)
+
+
+def _add_attest_verify(commands: Subcommands) -> None:
+    parser = commands.add_parser(
+        "attest-verify", help="PRC-06: the PR's attestation is valid for it as it is now"
+    )
+    parser.add_argument("--pr", type=int, required=True, help="pull request number")
+    parser.add_argument(
+        "--allowed-signers",
+        default=".github/allowed_signers",
+        help="repository path, read from the PR's base commit",
+    )
+    parser.add_argument(
+        "--tier", choices=[tier.value for tier in size.Tier], required=True, help="the ci tier"
+    )
+    parser.add_argument("--docs-root", default=".", help="the docs root ci uses")
+    parser.add_argument("--brief-dir", default="docs/briefs", help="the brief dir ci uses")
+    parser.add_argument(
+        "--container-digest", default="", help="the pinned dev container digest; default none"
+    )
+    parser.add_argument("--repository", type=Path, default=Path())
+    parser.set_defaults(handler=_attest_verify)
 
 
 def _add_attribution(commands: Subcommands) -> None:
@@ -133,6 +218,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_diff_checks(commands)
     _add_document_checks(commands)
     _add_ci(commands)
+    _add_attest_verify(commands)
     return parser
 
 

@@ -14,10 +14,37 @@ from dev_process_tools import attribution, brief_paths, links, size, suppression
 from dev_process_tools.findings import Finding, Level
 from dev_process_tools.git import merged_worktree, resolve_commit
 
-__all__ = ["RULE", "STEPS", "CiOptions", "StepResult", "run", "task_id"]
+__all__ = [
+    "APPROVED_TEST_CHANGE_REASON",
+    "BRIEF_PATHS",
+    "COMMIT_ATTRIBUTION",
+    "LINKS",
+    "PR_TEXT_ATTRIBUTION",
+    "RULE",
+    "STEPS",
+    "SUPPRESSIONS",
+    "TEST_WEAKENING",
+    "CiOptions",
+    "CiReport",
+    "StepResult",
+    "document_size_name",
+    "no_brief_reason",
+    "report",
+    "run",
+    "step_names",
+    "task_id",
+]
 
 RULE = "CI"
 _TASK_ID = re.compile(r"^[a-z]+/([A-Z]+[0-9]*-[0-9]+)-")
+
+COMMIT_ATTRIBUTION = "No AI attribution in commits"
+PR_TEXT_ATTRIBUTION = "No AI attribution in PR text"
+BRIEF_PATHS = "Changes inside the brief's allowed paths"
+TEST_WEAKENING = "No weakened tests"
+LINKS = "Links and section references"
+SUPPRESSIONS = "Lint exceptions registered and unexpired"
+APPROVED_TEST_CHANGE_REASON = "test change approved by a human"
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +72,18 @@ class StepResult:
     skipped: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class CiReport:
+    """A whole run: the commits checked, every finding, and each step's verdict."""
+
+    base: str
+    head: str
+    findings: list[Finding]
+    options: CiOptions
+    verdicts: list[tuple[str, str, str]]
+    """(step name, PASS, FAIL or SKIP, the skip reason or an empty string), in run order."""
+
+
 type Step = Callable[[Path, CiOptions, str], StepResult]
 
 
@@ -54,13 +93,36 @@ def task_id(head_ref: str) -> str:
     return match.group(1) if match else ""
 
 
+def document_size_name(tier: size.Tier) -> str:
+    """Return the name of the document size step for `tier`."""
+    return f"Document size, tier {tier}"
+
+
+def step_names(tier: size.Tier) -> list[str]:
+    """Return the name of every step `ci` runs for `tier`, in run order."""
+    return [
+        COMMIT_ATTRIBUTION,
+        PR_TEXT_ATTRIBUTION,
+        BRIEF_PATHS,
+        TEST_WEAKENING,
+        document_size_name(tier),
+        LINKS,
+        SUPPRESSIONS,
+    ]
+
+
+def no_brief_reason(head_ref: str) -> str:
+    """Return the skip reason of the brief-paths step when `head_ref` has no task brief."""
+    return f"no brief for branch {head_ref!r}"
+
+
 def _commit_attribution(root: Path, options: CiOptions, base: str) -> StepResult:
     findings = attribution.check_commits(f"{base}..HEAD", root)
-    return StepResult("No AI attribution in commits", attribution.RULE, findings)
+    return StepResult(COMMIT_ATTRIBUTION, attribution.RULE, findings)
 
 
 def _text_attribution(root: Path, options: CiOptions, base: str) -> StepResult:
-    name = "No AI attribution in PR text"
+    name = PR_TEXT_ATTRIBUTION
     if options.pr_text is None:
         return StepResult(name, attribution.RULE, [], "no PR text given")
     text = options.pr_text.read_text(encoding="utf-8")
@@ -68,34 +130,34 @@ def _text_attribution(root: Path, options: CiOptions, base: str) -> StepResult:
 
 
 def _brief_paths(root: Path, options: CiOptions, base: str) -> StepResult:
-    name = "Changes inside the brief's allowed paths"
+    name = BRIEF_PATHS
     brief = root / options.brief_dir / f"{task_id(options.head_ref)}.md"
     if not task_id(options.head_ref) or not brief.is_file():
-        return StepResult(name, brief_paths.RULE, [], f"no brief for branch {options.head_ref!r}")
+        return StepResult(name, brief_paths.RULE, [], no_brief_reason(options.head_ref))
     return StepResult(name, brief_paths.RULE, brief_paths.check(brief, base, "HEAD", root))
 
 
 def _test_weakening(root: Path, options: CiOptions, base: str) -> StepResult:
-    name = "No weakened tests"
+    name = TEST_WEAKENING
     if options.skip_test_weakening:
-        return StepResult(name, weakening.RULE, [], "test change approved by a human")
+        return StepResult(name, weakening.RULE, [], APPROVED_TEST_CHANGE_REASON)
     return StepResult(name, weakening.RULE, weakening.check(base, "HEAD", root))
 
 
 def _document_size(root: Path, options: CiOptions, base: str) -> StepResult:
     findings = size.check_tree(root / options.docs_root, options.tier)
     failures = [finding for finding in findings if finding.level is Level.FAIL]
-    return StepResult(f"Document size, tier {options.tier}", size.RULE, failures)
+    return StepResult(document_size_name(options.tier), size.RULE, failures)
 
 
 def _links(root: Path, options: CiOptions, base: str) -> StepResult:
     findings = links.check_tree(root / options.docs_root)
-    return StepResult("Links and section references", links.RULE, findings)
+    return StepResult(LINKS, links.RULE, findings)
 
 
 def _suppressions(root: Path, options: CiOptions, base: str) -> StepResult:
     findings = suppressions.check(root, options.today)
-    return StepResult("Lint exceptions registered and unexpired", suppressions.RULE, findings)
+    return StepResult(SUPPRESSIONS, suppressions.RULE, findings)
 
 
 STEPS: tuple[Step, ...] = (
@@ -109,31 +171,48 @@ STEPS: tuple[Step, ...] = (
 )
 
 
-def _summary(result: StepResult) -> list[Finding]:
+def _verdict(result: StepResult) -> str:
     if result.skipped:
-        return [Finding(Level.INFO, result.rule, "ci", f"SKIP {result.name}: {result.skipped}")]
-    verdict = "FAIL" if any(f.level is Level.FAIL for f in result.findings) else "PASS"
+        return "SKIP"
+    return "FAIL" if any(f.level is Level.FAIL for f in result.findings) else "PASS"
+
+
+def _summary(result: StepResult) -> list[Finding]:
+    verdict = _verdict(result)
+    if result.skipped:
+        return [
+            Finding(Level.INFO, result.rule, "ci", f"{verdict} {result.name}: {result.skipped}")
+        ]
     return [*result.findings, Finding(Level.INFO, result.rule, "ci", f"{verdict} {result.name}")]
 
 
-def _run_steps(root: Path, options: CiOptions, base: str) -> list[Finding]:
+def _run_steps(root: Path, options: CiOptions, base: str, head: str) -> CiReport:
     checked = resolve_commit("HEAD", root)
     header = Finding(Level.INFO, RULE, "ci", f"checked {checked} against base {base}")
     findings = [header]
+    verdicts = []
     for step in STEPS:
-        findings += _summary(step(root, options, base))
-    return findings
+        result = step(root, options, base)
+        findings += _summary(result)
+        verdicts.append((result.name, _verdict(result), result.skipped))
+    return CiReport(base, head, findings, options, verdicts)
 
 
-def run(repository: Path, options: CiOptions, *, merge: bool) -> list[Finding]:
-    """Run every step and return all findings plus one INFO line per step.
+def report(repository: Path, options: CiOptions, *, merge: bool) -> CiReport:
+    """Run every step and return the commits checked, all findings and each step's verdict.
 
     With `merge`, the steps run on a temporary merge of `options.head` into `options.base`,
-    as a pull-request CI run does; otherwise they run on `repository` as it is.
+    as a pull-request CI run does; otherwise they run on `repository` as it is, and the
+    head is its `HEAD`.
     """
     base = resolve_commit(options.base, repository)
     if not merge:
-        return _run_steps(repository, options, base)
+        return _run_steps(repository, options, base, resolve_commit("HEAD", repository))
     head = resolve_commit(options.head, repository)
     with merged_worktree(repository, base, head) as worktree:
-        return _run_steps(worktree, options, base)
+        return _run_steps(worktree, options, base, head)
+
+
+def run(repository: Path, options: CiOptions, *, merge: bool) -> list[Finding]:
+    """Run every step and return all findings plus one INFO line per step (see `report`)."""
+    return report(repository, options, merge=merge).findings
