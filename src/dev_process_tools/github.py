@@ -8,7 +8,7 @@ from typing import Protocol
 from dev_process_tools.findings import ToolError
 from dev_process_tools.git import run_program
 
-__all__ = ["Comment", "GhCli", "GitHub", "GitHubResponseError", "PullRequest"]
+__all__ = ["Comment", "GhCli", "GitHub", "GitHubResponseError", "PullRequest", "pull_request_text"]
 
 
 class GitHubResponseError(ToolError):
@@ -20,12 +20,18 @@ class GitHubResponseError(ToolError):
 
 @dataclass(frozen=True, slots=True)
 class PullRequest:
-    """A pull request as it is now: its base branch, that branch's tip and its head commit."""
+    """A pull request as it is now: base branch and its tip, head, text and labels.
+
+    `head_ref` is the head branch name; `text` is the title and body as `ci` checks them.
+    """
 
     number: int
     base_ref: str
     base_sha: str
     head_sha: str
+    head_ref: str
+    text: str
+    labels: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +84,22 @@ def _text(value: object, what: str) -> str:
     return value
 
 
+def _labels(value: object, what: str) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise GitHubResponseError(what)
+    names = []
+    for label in value:
+        if not isinstance(label, dict):
+            raise GitHubResponseError(what)
+        names.append(_text(label.get("name"), what))
+    return tuple(names)
+
+
+def pull_request_text(title: str, body: str) -> str:
+    """Return a PR's title and body as one text, the form `process-checks.yml` writes."""
+    return f"{title}\n\n{body}\n"
+
+
 class GhCli:
     """`GitHub` implemented with the `gh` command line, run in `repository`."""
 
@@ -97,13 +119,21 @@ class GhCli:
 
     def pull_request(self, number: int) -> PullRequest:
         what = f"pull request {number}"
-        view = self._gh(["pr", "view", str(number), "--json", "baseRefName,headRefOid"])
-        fields = _object(view, what)
+        names = "baseRefName,headRefOid,headRefName,title,body,labels"
+        fields = _object(self._gh(["pr", "view", str(number), "--json", names]), what)
         base_ref = _text(fields.get("baseRefName"), what)
-        head_sha = _text(fields.get("headRefOid"), what)
         branch = f"repos/{self.repository()}/commits/heads/{base_ref}"
         base_sha = self._gh(["api", branch, "--jq", ".sha"]).strip()
-        return PullRequest(number, base_ref, base_sha, head_sha)
+        body = fields.get("body") or ""
+        return PullRequest(
+            number,
+            base_ref,
+            base_sha,
+            _text(fields.get("headRefOid"), what),
+            _text(fields.get("headRefName"), what),
+            pull_request_text(_text(fields.get("title"), what), _text(body, what)),
+            _labels(fields.get("labels"), what),
+        )
 
     def comments(self, number: int) -> list[Comment]:
         what = f"comments of pull request {number}"

@@ -9,16 +9,19 @@ import datetime
 import json
 import re
 import tempfile
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
 
-from dev_process_tools import __version__, size
-from dev_process_tools.ci import CiReport
+from dev_process_tools import __version__, ci, size
+from dev_process_tools.ci import CiOptions, CiReport
 from dev_process_tools.findings import Finding, Level, ToolError
 from dev_process_tools.git import ProgramError, config_value, file_at, merge_tree, run_program
 from dev_process_tools.github import Comment, GitHub, PullRequest
 
 __all__ = [
+    "APPROVAL_LABEL",
     "MARKER",
     "NAMESPACE",
     "NO_DIGEST",
@@ -35,6 +38,7 @@ __all__ = [
     "canonical",
     "comment_body",
     "parse_comment",
+    "pr_options",
     "sign",
     "signature_verifies",
     "verify",
@@ -46,6 +50,7 @@ NAMESPACE = "dev-process-tools"
 PAYLOAD_VERSION = 1
 STATUS_CONTEXT = "process"
 NO_DIGEST = "none"
+APPROVAL_LABEL = "test-change-approved"
 _BLOCK = re.compile(r"^```(json|sshsig)[ \t]*\r?\n(.*?)\r?\n```[ \t]*$", re.MULTILINE | re.DOTALL)
 
 
@@ -141,18 +146,56 @@ def parse_comment(comment: Comment) -> Attestation | None:
     return Attestation(comment.url, comment.author, blocks["json"], payload, signature)
 
 
-def _payload(
-    report: CiReport, repository: str, number: int, signer: str, tier: str
-) -> dict[str, object]:
+@contextmanager
+def pr_options(pull_request: PullRequest, options: CiOptions) -> Iterator[CiOptions]:
+    """Yield `options` with every input that decides what `ci` checks taken from the PR.
+
+    Head ref, PR text and the test-change approval come from the PR, never from flags, so
+    an attested run cannot skip a step by leaving an input out. The PR text file exists
+    until the context exits.
+    """
+    with tempfile.TemporaryDirectory(prefix="dev-process-tools-") as directory:
+        text_file = Path(directory) / "pr.txt"
+        text_file.write_text(pull_request.text, encoding="utf-8")
+        yield replace(
+            options,
+            head_ref=pull_request.head_ref,
+            pr_text=text_file,
+            skip_test_weakening=APPROVAL_LABEL in pull_request.labels,
+        )
+
+
+def _input_problem(options: CiOptions, pull_request: PullRequest) -> str:
+    if options.head_ref != pull_request.head_ref:
+        return f"head ref {options.head_ref!r} is not the PR head ref {pull_request.head_ref!r}"
+    if options.pr_text is None or options.pr_text.read_text(encoding="utf-8") != pull_request.text:
+        return "PR text is not the PR's title and body"
+    if options.skip_test_weakening != (APPROVAL_LABEL in pull_request.labels):
+        return f"test-weakening skip does not match the PR's {APPROVAL_LABEL!r} label"
+    return ""
+
+
+def _step(name: str, verdict: str, reason: str) -> dict[str, str]:
+    if verdict == "SKIP":
+        return {"name": name, "result": verdict, "reason": reason}
+    return {"name": name, "result": verdict}
+
+
+def _payload(report: CiReport, repository: str, number: int, signer: str) -> dict[str, object]:
+    options = report.options
     return {
         "version": PAYLOAD_VERSION,
         "repository": repository,
         "pr": number,
         "base": report.base,
         "head": report.head,
+        "head_ref": options.head_ref,
+        "docs_root": options.docs_root,
+        "brief_dir": options.brief_dir,
+        "test_change_approved": options.skip_test_weakening,
         "tools_version": __version__,
-        "tier": tier,
-        "steps": [{"name": name, "result": verdict} for name, verdict in report.verdicts],
+        "tier": options.tier.value,
+        "steps": [_step(*verdict) for verdict in report.verdicts],
         "signer": signer,
     }
 
@@ -162,7 +205,6 @@ class AttestRequest:
     """What `attest` signs and where it posts it."""
 
     number: int
-    tier: str
     key: str
     container_digest: str
     now: datetime.datetime
@@ -174,7 +216,7 @@ def attest(
     """Sign a passing run, post it as a PR comment and set the `process` status on its head.
 
     A run with failures is not attested. Raises AttestationRefusedError when the run does
-    not match the PR as it is now.
+    not match the PR as it is now, or its inputs did not come from the PR (`pr_options`).
     """
     failures = sum(finding.level is Level.FAIL for finding in report.findings)
     if failures:
@@ -187,10 +229,14 @@ def attest(
     if report.base != pull_request.base_sha:
         message = f"base {report.base} is not the tip of {pull_request.base_ref}; fetch first"
         raise AttestationRefusedError(message)
+    message = _input_problem(report.options, pull_request)
+    if message:
+        message += "; run ci --attest"
+        raise AttestationRefusedError(message)
     key = request.key or config_value("user.signingkey", repository)
     if not key:
         raise SigningKeyMissingError
-    payload = _payload(report, github.repository(), request.number, github.login(), request.tier)
+    payload = _payload(report, github.repository(), request.number, github.login())
     payload["merge_tree"] = merge_tree(report.base, report.head, repository)
     payload["container_digest"] = request.container_digest or NO_DIGEST
     payload["time"] = request.now.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -206,12 +252,16 @@ class VerifyRequest:
     """What `verify` checks against.
 
     `allowed_signers` is a repository path, read from the PR's base commit so that the PR
-    cannot add its own signer.
+    cannot add its own signer. `tier`, `docs_root` and `brief_dir` are what the
+    repository's `ci` run uses; the attested run must have used the same.
     """
 
     number: int
     allowed_signers: str
+    tier: size.Tier
     container_digest: str = ""
+    docs_root: str = "."
+    brief_dir: str = "docs/briefs"
 
 
 def _newest_for_head(attestations: list[Attestation], head: str) -> Attestation | None:
@@ -224,22 +274,73 @@ def _by_signer(attestation: Attestation) -> bool:
     return attestation.author == attestation.payload.get("signer")
 
 
-def _run_problems(payload: dict[str, object]) -> list[str]:
-    """Return why the attested run is not a passing run of a known tier.
+@dataclass(frozen=True, slots=True)
+class _Context:
+    """The PR as it is now, and what the verifier was asked to check, for judging skips."""
 
-    `ci` marks a step SKIP only for a reason it accepts, so PASS and SKIP are passes.
+    request: VerifyRequest
+    pull_request: PullRequest
+    merge_tree: str
+    repository: Path
+
+
+def _brief_skip_problem(reason: object, context: _Context) -> str:
+    """A brief-paths SKIP is valid only when the head ref names no task brief.
+
+    The brief must be absent both at the base commit and in the merge tree `ci` checks.
     """
-    problems = []
-    tiers = [tier.value for tier in size.Tier]
-    if payload.get("tier") not in tiers:
-        problems.append(f"tier is {payload.get('tier')!r}, not one of {tiers}")
+    head_ref = context.pull_request.head_ref
+    if reason != ci.no_brief_reason(head_ref):
+        return f"step {ci.BRIEF_PATHS!r} is skipped for {reason!r}, not for a missing brief"
+    task = ci.task_id(head_ref)
+    if not task:
+        return ""
+    brief = PurePosixPath(context.request.brief_dir, f"{task}.md").as_posix()
+    trees = {"base commit": context.pull_request.base_sha, "merge tree": context.merge_tree}
+    present = [
+        where
+        for where, tree in trees.items()
+        if file_at(tree, brief, context.repository) is not None
+    ]
+    if present:
+        return f"step {ci.BRIEF_PATHS!r} is skipped but {brief} exists in the {present[0]}"
+    return ""
+
+
+def _skip_problem(name: object, reason: object, context: _Context) -> str:
+    """Return why a SKIP is not acceptable, or an empty string when it is.
+
+    Under `ci --attest` the PR text always exists, so its step never skips. Only an
+    approved test change or a head ref without a task brief may skip a step.
+    """
+    if name == ci.TEST_WEAKENING:
+        if APPROVAL_LABEL in context.pull_request.labels:
+            return ""
+        return f"step {name!r} is skipped but the PR has no {APPROVAL_LABEL!r} label"
+    if name == ci.BRIEF_PATHS:
+        return _brief_skip_problem(reason, context)
+    return f"step {name!r} is skipped ({reason!r}); that step may not skip"
+
+
+def _run_problems(payload: dict[str, object], context: _Context) -> list[str]:
+    """Return why the attested run is not a full passing run of the steps `ci` runs."""
     steps = payload.get("steps")
     if not isinstance(steps, list) or not steps:
-        return [*problems, "the attestation records no steps"]
+        return ["the attestation records no steps"]
+    problems = []
+    names = [step.get("name") if isinstance(step, dict) else step for step in steps]
+    expected = ci.step_names(context.request.tier)
+    if names != expected:
+        problems.append(f"steps are {names!r}, not the steps ci runs: {expected!r}")
     for step in steps:
-        result = step.get("result") if isinstance(step, dict) else None
-        if result not in {"PASS", "SKIP"}:
-            name = step.get("name") if isinstance(step, dict) else step
+        if not isinstance(step, dict):
+            continue
+        name, result = step.get("name"), step.get("result")
+        if result == "SKIP":
+            problem = _skip_problem(name, step.get("reason"), context)
+            if problem:
+                problems.append(problem)
+        elif result != "PASS":
             problems.append(f"step {name!r} is {result!r}, not a pass")
     return problems
 
@@ -302,22 +403,29 @@ def _verify(
     ):
         message = f"signature by {signer!r} does not verify against the allowed signers"
         findings.append(Finding(Level.FAIL, RULE, attestation.url, message))
+    current_tree = merge_tree(pull_request.base_sha, pull_request.head_sha, repository)
     expected: dict[str, object] = {
         "version": PAYLOAD_VERSION,
         "repository": github.repository(),
         "pr": request.number,
         "base": pull_request.base_sha,
-        "merge_tree": merge_tree(pull_request.base_sha, pull_request.head_sha, repository),
+        "merge_tree": current_tree,
+        "head_ref": pull_request.head_ref,
+        "docs_root": request.docs_root,
+        "brief_dir": request.brief_dir,
         "tools_version": __version__,
+        "tier": request.tier.value,
     }
     if request.container_digest:
         expected["container_digest"] = request.container_digest
     for field, attested, current in _mismatches(attestation, expected):
-        message = f"{field} is {attested!r} in the attestation but {current!r} now"
+        message = f"{field} is {attested!r} in the attestation, expected {current!r}"
         findings.append(Finding(Level.FAIL, RULE, attestation.url, message))
     findings.extend(
         Finding(Level.FAIL, RULE, attestation.url, problem)
-        for problem in _run_problems(attestation.payload)
+        for problem in _run_problems(
+            attestation.payload, _Context(request, pull_request, current_tree, repository)
+        )
     )
     if not findings:
         message = f"attestation of {pull_request.head_sha} by {signer} verified"

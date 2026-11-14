@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dev_process_tools import ci
+from dev_process_tools import ci, size
 from dev_process_tools.findings import Finding, Level
 from tests.git_fixture import GitFixture
 
@@ -59,6 +59,15 @@ class RunTest(unittest.TestCase):
                 "PASS Lint exceptions registered and unexpired",
             ],
         )
+
+    def test_step_names_are_the_steps_run(self) -> None:
+        for tier in size.Tier:
+            with self.subTest(tier=tier), GitFixture() as repository:
+                _repository_with_pr(repository, "Add start section", "docs/T-006-start")
+                options = ci.CiOptions(base="main", head="docs/T-006-start", tier=tier, today=TODAY)
+                report = ci.report(repository.root, options, merge=True)
+                names = [name for name, _verdict, _reason in report.verdicts]
+                self.assertEqual(names, ci.step_names(tier))
 
     def test_attribution_in_a_pr_commit_fails(self) -> None:
         with GitFixture() as repository:

@@ -4,8 +4,8 @@
 
 ## 0.3.0 (2026-11-14)
 
-- New `ci --attest --pr N` (PRC-06): signs a passing `ci --merge` run with the human's SSH key, bound to the merge tree, tools version and container digest, posts it as a PR comment and sets the `process` commit status of the head.
-- New `attest-verify --pr N` (PRC-06): passes only when the newest attestation of the PR's current head, posted by its signer, verifies against the allowed signers file of the PR's base commit, records no failed step and a known tier, and matches the PR's current base, merge tree, tools version and, when given, container digest.
+- New `ci --attest --pr N` (PRC-06): signs a passing `ci --merge` run with the human's SSH key, bound to the merge tree, tools version and container digest, posts it as a PR comment and sets the `process` commit status of the head. The head ref, PR text and `test-change-approved` label are read from the PR, never from flags; the payload records them with docs root, brief dir and each SKIP's reason.
+- New `attest-verify --pr N` (PRC-06): passes only when the newest attestation of the PR's current head, posted by its signer, verifies against the allowed signers file of the PR's base commit, records the tier given by the required `--tier` and exactly the steps `ci` runs for it, no failed step and no SKIP without an accepted reason, and matches the PR's current base, merge tree, head ref, tools version, docs root and brief dir and, when given, container digest.
 - GitHub access goes through `gh` behind one interface; every subprocess call, including `gh` and `ssh-keygen`, now goes through the single runner in `git.py`.
 - Roadmap: merge gate at 0.4.0; the VRTCX extraction moves to 0.5.0.
 
