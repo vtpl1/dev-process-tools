@@ -123,8 +123,9 @@ Lint configuration is the coding-guidelines baseline (`ruff-baseline.toml`, `myp
 
 | Version | Adds |
 |---|---|
-| 0.6.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
-| 0.7.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
+| 0.6.0 | `attest-verify` fails an attestation made with check code that differs from the verifier's (brief T-003) |
+| 0.7.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
+| 0.8.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
 | later | Ledger completeness (PRC-25), rework counting (PRC-26), brief load budget (PRC-29), verifier family check (PRC-09) |
 
 ## Versioning

@@ -12,7 +12,7 @@ Stricter `merge-gate` (PRC-04), closing the six findings of the T-002 verificati
 - New check "base branch": the PR's base must be the repository's default branch.
 - With `--merge`, the base tip is re-read just before `gh pr merge`; if it moved since the checks, the gate does not merge and fails, saying so.
 - `attest.verification` takes an optional signer, counting only that login's attestations.
-- Roadmap: the VRTCX extraction moves to 0.6.0.
+- Roadmap: 0.6.0 is reserved for brief T-003 (attested check source); the VRTCX extraction moves to 0.7.0.
 
 ## 0.4.0 (2026-11-14)
 
