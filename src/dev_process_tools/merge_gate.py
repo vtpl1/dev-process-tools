@@ -1,8 +1,9 @@
 """PRC-04: the merge agent merges a PR only when every check of the merge rule passes.
 
 Guidelines `process/source-control-and-release.md` §2.3. Every input that grants authority
-(allowed signers, code owners, the brief) is read from the PR's base commit, so a PR
-cannot grant itself an approver, an owner or merge authority.
+(allowed signers, verifiers, code owners, the brief) is read from the PR's base commit, and
+that base must be the default branch, so a PR cannot grant itself an approver, a verifier,
+an owner or merge authority.
 """
 
 import re
@@ -12,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from dev_process_tools import attest, ci
 from dev_process_tools.findings import Finding, Level
-from dev_process_tools.git import diff_names, file_at
+from dev_process_tools.git import diff_names, file_at, first_commit
 from dev_process_tools.github import Comment, MergeGitHub, PullRequest, Review
 
 __all__ = [
@@ -20,20 +21,27 @@ __all__ = [
     "MERGE_AUTHORITY",
     "PASSING_VERDICTS",
     "RULE",
+    "VERIFIERS_PATH",
     "GateRequest",
     "check",
     "code_owners",
+    "critical_rules",
     "human_logins",
+    "verifier_logins",
 ]
 
 RULE = "PRC-04"
 CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 PASSING_VERDICTS = ("**Verdict:** Pass", "**Verdict:** Pass with minor findings")
 MERGE_AUTHORITY = "merge agent merges"
+VERIFIERS_PATH = ".github/verifiers"
 _VERDICT = "**Verdict:**"
 _WILDCARDS = {"**/": "(?:.*/)?", "/**": "/.*", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 _MERGEABLE = "MERGEABLE"
 _AUTHORITY_ROW = re.compile(r"^\|\s*Commit authority\s*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE)
+_CRITICAL_ROW = re.compile(r"^\|\s*Critical change\s*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE)
+_CRITICAL_AREA = re.compile(r"(?<![0-9A-Za-z])CA-[0-9]+(?![0-9])")
+_SECOND_HUMAN = 2
 
 HUMAN_APPROVAL = "human approval"
 CODE_OWNERS = "code owners"
@@ -41,6 +49,8 @@ ATTESTATION = "attestation"
 VERIFIER = "verifier"
 UP_TO_DATE = "up to date and mergeable"
 BRIEF = "brief"
+CRITICAL = "critical change"
+BASE = "base branch"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +63,10 @@ class GateRequest:
 
 @dataclass(frozen=True, slots=True)
 class _Pr:
-    """Everything the checks read about the PR, fetched once."""
+    """Everything the checks read about the PR, fetched once.
+
+    `changed` lists every path the PR changes, a rename under both its paths.
+    """
 
     pull_request: PullRequest
     author: str
@@ -61,6 +74,27 @@ class _Pr:
     comments: list[Comment]
     reviews: list[Review]
     repository: Path
+    changed: list[str]
+    default_branch: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Brief:
+    """The brief's path ("" when the branch names no task) and its text at the base commit."""
+
+    path: str
+    text: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Context:
+    """What the critical-change check reads besides the approvers."""
+
+    request: GateRequest
+    github: MergeGitHub
+    pr: _Pr
+    brief: _Brief
+    codeowners: str | None
 
 
 def _key(login: str) -> str:
@@ -83,6 +117,11 @@ def human_logins(allowed_signers: str) -> set[str]:
             if name and not any(character in name for character in "*?!"):
                 names.add(_key(name))
     return names
+
+
+def verifier_logins(text: str) -> set[str]:
+    """Return the logins a verifiers file lists, case-folded: one per line, `#` starts a comment."""
+    return {_key(line.split("#", 1)[0].strip()) for line in text.splitlines()} - {""}
 
 
 def _humans(pr: _Pr, allowed_signers: str) -> set[str]:
@@ -149,7 +188,7 @@ def _pattern(pattern: str) -> re.Pattern[str]:
     else:
         suffix = "(?:/.*)?"
     prefix = "" if anchored else "(?:.*/)?"
-    return re.compile(f"^{prefix}{''.join(parts)}{suffix}$")
+    return re.compile(f"^{prefix}{''.join(parts)}{suffix}$", re.DOTALL)
 
 
 def code_owners(text: str, path: str) -> tuple[str, ...] | None:
@@ -160,6 +199,26 @@ def code_owners(text: str, path: str) -> tuple[str, ...] | None:
         if fields and _pattern(fields[0]).match(path):
             owners = tuple(fields[1:])
     return owners
+
+
+def critical_rules(text: str) -> list[tuple[str, str]]:
+    """Return (pattern, area) for every CODEOWNERS rule in a critical area.
+
+    A rule is critical when the nearest comment line above it, with no blank line between,
+    names an area `CA-<number>`. Rules in one block under such a comment are all critical.
+    """
+    rules = []
+    area = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            area = ""
+        elif stripped.startswith("#"):
+            match = _CRITICAL_AREA.search(stripped)
+            area = match.group(0) if match else ""
+        elif area:
+            rules.append((stripped.split()[0], area))
+    return rules
 
 
 class _Owners:
@@ -183,17 +242,14 @@ class _Owners:
         return self._teams[name]
 
 
-def _code_owners(approvers: list[str], pr: _Pr, github: MergeGitHub) -> str:
-    base = pr.pull_request.base_sha
-    texts = (file_at(base, path, pr.repository) for path in CODEOWNERS_PATHS)
-    text = next((item for item in texts if item is not None), None)
-    if text is None:
+def _code_owners(approvers: list[str], context: _Context) -> str:
+    if context.codeowners is None:
         return ""
     approved = {_key(login) for login in approvers}
-    resolver = _Owners(github)
+    resolver = _Owners(context.github)
     unapproved = []
-    for path in diff_names(base, pr.pull_request.head_sha, pr.repository):
-        owners = code_owners(text, path)
+    for path in context.pr.changed:
+        owners = code_owners(context.codeowners, path)
         if not owners:
             continue
         if not any(approved & resolver.logins(owner) for owner in owners):
@@ -214,20 +270,56 @@ def _names(text: str, sha: str) -> bool:
     return re.search(rf"(?<![0-9a-fA-F]){re.escape(sha)}(?![0-9a-fA-F])", text) is not None
 
 
-def _verifier(pr: _Pr) -> str:
-    """The newest verification report naming the head must record a pass."""
-    head = pr.pull_request.head_sha
-    reports = [
-        comment
-        for comment in pr.comments
-        if comment.body.lstrip().startswith(_VERDICT) and _names(comment.body, head)
-    ]
-    if not reports:
-        return f"no verification report names head {head}"
-    verdict = reports[-1].body.lstrip().splitlines()[0].strip()
-    if verdict not in PASSING_VERDICTS:
-        return f"the newest verification report of head {head} records {verdict!r}"
+def _verdicts(body: str) -> list[str]:
+    """Return every verdict line of a comment, each run of whitespace made one space."""
+    lines = (line.strip() for line in body.splitlines())
+    return [" ".join(line.split()) for line in lines if line.startswith(_VERDICT)]
+
+
+def _verifiers(pr: _Pr) -> set[str]:
+    text = file_at(pr.pull_request.base_sha, VERIFIERS_PATH, pr.repository)
+    return set() if text is None else verifier_logins(text)
+
+
+def _pass_ignored(comment: Comment, pr: _Pr, verifiers: set[str], approved: set[str]) -> str:
+    """Return why a passing report does not count, or "" when it does."""
+    login = _key(comment.author)
+    if login not in verifiers:
+        return f"is not in {VERIFIERS_PATH}"
+    if login == _key(pr.author):
+        return "is the PR author"
+    if login in approved:
+        return "is a counted approver"
     return ""
+
+
+def _verifier(pr: _Pr, verifiers: set[str], approvers: list[str]) -> str:
+    """A listed verifier recorded a pass naming the head, and no one recorded a non-pass."""
+    head = pr.pull_request.head_sha
+    reports = [c for c in pr.comments if _names(c.body, head) and _verdicts(c.body)]
+    failing = [
+        (comment, verdict)
+        for comment in reports
+        for verdict in _verdicts(comment.body)
+        if verdict not in PASSING_VERDICTS
+    ]
+    if failing:
+        comment, verdict = failing[-1]
+        return f"{comment.author} recorded {verdict!r} for head {head}; it blocks any pass"
+    if not verifiers:
+        base = pr.pull_request.base_sha
+        return f"{VERIFIERS_PATH} is missing or lists no login in base commit {base}"
+    approved = {_key(login) for login in approvers}
+    ignored = []
+    for comment in reports:
+        if not comment.body.lstrip().startswith(_VERDICT):
+            continue
+        reason = _pass_ignored(comment, pr, verifiers, approved)
+        if not reason:
+            return ""
+        ignored.append(f"{comment.author} ({reason})")
+    message = f"no listed verifier recorded a pass for head {head}"
+    return f"{message}; ignored: {', '.join(ignored)}" if ignored else message
 
 
 def _up_to_date(pr: _Pr, verification: attest.Verification) -> str:
@@ -243,23 +335,95 @@ def _up_to_date(pr: _Pr, verification: attest.Verification) -> str:
     return "; ".join(problems)
 
 
-def _brief(pr: _Pr, brief_dir: str) -> str:
-    head_ref = pr.pull_request.head_ref
-    task = ci.task_id(head_ref)
+def _read_brief(pr: _Pr, brief_dir: str) -> _Brief:
+    task = ci.task_id(pr.pull_request.head_ref)
     if not task:
-        return f"branch {head_ref!r} names no task, so it has no brief"
-    brief = PurePosixPath(brief_dir, f"{task}.md").as_posix()
-    text = file_at(pr.pull_request.base_sha, brief, pr.repository)
-    if text is None:
-        return f"brief {brief} is not in the base commit"
-    row = _AUTHORITY_ROW.search(text)
+        return _Brief("", None)
+    path = PurePosixPath(brief_dir, f"{task}.md").as_posix()
+    return _Brief(path, file_at(pr.pull_request.base_sha, path, pr.repository))
+
+
+def _brief(pr: _Pr, brief: _Brief) -> str:
+    if not brief.path:
+        return f"branch {pr.pull_request.head_ref!r} names no task, so it has no brief"
+    if brief.text is None:
+        return f"brief {brief.path} is not in the base commit"
+    row = _AUTHORITY_ROW.search(brief.text)
     if row is None:
-        return f"brief {brief} has no 'Commit authority' row"
+        return f"brief {brief.path} has no 'Commit authority' row"
     if MERGE_AUTHORITY not in row.group(1).casefold():
-        return (
-            f"brief {brief} does not grant merge: its commit authority is {row.group(1).strip()!r}"
-        )
+        authority = row.group(1).strip()
+        return f"brief {brief.path} does not grant merge: its commit authority is {authority!r}"
     return ""
+
+
+def _critical_reasons(context: _Context) -> list[str]:
+    """Return why the PR is a critical change; empty when it is not."""
+    reasons = []
+    if context.brief.text is not None:
+        row = _CRITICAL_ROW.search(context.brief.text)
+        if row and row.group(1).strip().strip("`*_").casefold().startswith("yes"):
+            reasons.append(f"brief {context.brief.path} marks it critical")
+    rules = critical_rules(context.codeowners) if context.codeowners else []
+    for path in context.pr.changed:
+        areas = [
+            f"{area} rule {pattern}" for pattern, area in rules if _pattern(pattern).match(path)
+        ]
+        if areas:
+            reasons.append(f"{path} is under {areas[0]}")
+    return reasons
+
+
+def _brief_author(context: _Context) -> str:
+    """Return the login GitHub links to the author of the brief's first commit on the base."""
+    pr = context.pr
+    commit = first_commit(pr.pull_request.base_sha, context.brief.path, pr.repository)
+    return context.github.commit_author(commit) if commit else ""
+
+
+def _second_human(approvers: list[str], context: _Context) -> str:
+    """Return why no second human, other than the brief's author, approved and attested."""
+    if len(approvers) < _SECOND_HUMAN:
+        counted = ", ".join(approvers) or "none"
+        return f"needs a second human's approval of the head; counted approvers: {counted}"
+    if context.brief.text is None:
+        return "the brief is not in the base commit, so its author is unknown"
+    author = _brief_author(context)
+    if not author:
+        return f"GitHub links no login to the first commit of {context.brief.path}"
+    problems = []
+    for login in approvers:
+        if _key(login) == _key(author):
+            continue
+        request = context.request.verify
+        verification = attest.verification(request, context.github, context.pr.repository, login)
+        problem = _attestation(verification)
+        if not problem:
+            return ""
+        problems.append(f"{login}: {problem}")
+    return (
+        f"no approver other than the brief's author {author} has an own attestation"
+        f" that passes attest-verify ({'; '.join(problems)})"
+    )
+
+
+def _critical(approvers: list[str], context: _Context) -> str:
+    """A critical change also needs a second human, not the brief's author, who attested."""
+    reasons = _critical_reasons(context)
+    if not reasons:
+        return ""
+    problem = _second_human(approvers, context)
+    return f"critical ({'; '.join(reasons)}): {problem}" if problem else ""
+
+
+def _base(pr: _Pr) -> str:
+    base_ref = pr.pull_request.base_ref
+    if base_ref == pr.default_branch:
+        return ""
+    return (
+        f"the PR targets {base_ref!r}, not the default branch {pr.default_branch!r};"
+        " authority is read only from the default branch"
+    )
 
 
 def _findings(location: str, results: Iterable[tuple[str, str]]) -> list[Finding]:
@@ -278,33 +442,62 @@ def _merge_body(approvers: list[str], verification: attest.Verification) -> str:
     return "\n".join(lines)
 
 
-def check(request: GateRequest, github: MergeGitHub, repository: Path) -> list[Finding]:
-    """Run every check of the merge rule; with `request.merge`, merge only if all pass.
-
-    Raises AllowedSignersMissingError when the PR's base commit has no allowed signers file.
-    """
-    number = request.verify.number
+def _read(number: int, github: MergeGitHub, repository: Path) -> _Pr:
     state = github.merge_state(number)
-    pr = _Pr(
-        github.pull_request(number),
+    pull_request = github.pull_request(number)
+    return _Pr(
+        pull_request,
         state.author,
         state.mergeable,
         github.comments(number),
         github.reviews(number),
         repository,
+        diff_names(pull_request.base_sha, pull_request.head_sha, repository),
+        github.default_branch(),
     )
+
+
+def _codeowners(pr: _Pr) -> str | None:
+    base = pr.pull_request.base_sha
+    texts = (file_at(base, path, pr.repository) for path in CODEOWNERS_PATHS)
+    return next((item for item in texts if item is not None), None)
+
+
+def _base_moved(pr: _Pr, github: MergeGitHub) -> str:
+    """Re-read the base tip just before merging; return why it moved, or "" if it did not."""
+    base_ref, base = pr.pull_request.base_ref, pr.pull_request.base_sha
+    tip = github.base_tip(base_ref)
+    if tip == base:
+        return ""
+    return (
+        f"not merged: {base_ref} moved from {base} to {tip} after the checks; run merge-gate again"
+    )
+
+
+def check(request: GateRequest, github: MergeGitHub, repository: Path) -> list[Finding]:
+    """Run every check of the merge rule; with `request.merge`, merge only if all pass.
+
+    Just before merging it re-reads the base tip and does not merge if the base moved.
+    Raises AllowedSignersMissingError when the PR's base commit has no allowed signers file.
+    """
+    number = request.verify.number
+    pr = _read(number, github, repository)
     verification = attest.verification(request.verify, github, repository)
     approvers, ignored = _approvers(pr, _humans(pr, request.verify.allowed_signers))
+    brief = _read_brief(pr, request.verify.brief_dir)
+    context = _Context(request, github, pr, brief, _codeowners(pr))
     location = f"PR #{number}"
     findings = _findings(
         location,
         [
             (HUMAN_APPROVAL, _human_approval(approvers, ignored, pr)),
-            (CODE_OWNERS, _code_owners(approvers, pr, github)),
+            (CODE_OWNERS, _code_owners(approvers, context)),
             (ATTESTATION, _attestation(verification)),
-            (VERIFIER, _verifier(pr)),
+            (VERIFIER, _verifier(pr, _verifiers(pr), approvers)),
             (UP_TO_DATE, _up_to_date(pr, verification)),
-            (BRIEF, _brief(pr, request.verify.brief_dir)),
+            (BRIEF, _brief(pr, brief)),
+            (CRITICAL, _critical(approvers, context)),
+            (BASE, _base(pr)),
         ],
     )
     if any(finding.level is Level.FAIL for finding in findings):
@@ -313,5 +506,8 @@ def check(request: GateRequest, github: MergeGitHub, repository: Path) -> list[F
     if not request.merge:
         message = f"every check passes for head {head}; not merged (no --merge)"
         return [*findings, Finding(Level.INFO, RULE, location, message)]
+    moved = _base_moved(pr, github)
+    if moved:
+        return [*findings, Finding(Level.FAIL, RULE, location, moved)]
     github.merge(number, head, _merge_body(approvers, verification))
     return [*findings, Finding(Level.INFO, RULE, location, f"merged head {head}")]

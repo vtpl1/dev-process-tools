@@ -2,21 +2,21 @@
 
 Process checks for AI-agent-driven development: each one enforces a rule of the software-development-guidelines enforcement map, so the rule fails CI instead of relying on goodwill.
 
-**Version:** 0.4.0 (2026-11-14). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
+**Version:** 0.5.0 (2026-11-14). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
 
 ## Checks
 
 | Command | Rule | Fails when |
 |---|---|---|
 | `attribution --range BASE..HEAD` / `--text FILE` / `--commit-msg FILE` | PRC-20 | A commit message or PR text attributes work to an AI (co-author trailer, "generated with" footer, tool links) |
-| `brief-paths BRIEF BASE HEAD` | PRC-03 | The branch changes a file outside the brief's `Allowed paths` row |
+| `brief-paths BRIEF BASE HEAD` | PRC-03 | The branch changes a file outside the brief's `Allowed paths` row; a rename changes both its old and its new path |
 | `test-weakening BASE HEAD` | PRC-11 | A test file is deleted, a skip or focus marker is added, or test assertions fall |
 | `size [ROOT] [--tier lite\|full] [--report] [--explained]` | PRC-21 | A document passes a hard limit, a requirement row passes 60 words, or an always-loaded file passes its soft limit |
 | `links [ROOT]` | PRC-21 | A relative link or a `§` section reference does not resolve |
 | `suppressions [ROOT]` | GEN-7 | A `lint-suppressions.yaml` entry is incomplete, expired or names a missing path, or a ruff per-file ignore loosens the baseline without an entry |
 | `ci --base REF [--merge --head REF] [--head-ref BRANCH] [--pr-text FILE] [--tier T] [--docs-root D] [--brief-dir D] [--skip-test-weakening] [--attest --pr N [--key KEY]]` | all of the above; PRC-06 | Any step of a pull request's process checks fails; this is the command `process-checks.yml` runs. With `--attest` the head ref, PR text and approval label come from the PR, and a passing run is signed and posted to it |
 | `attest-verify --pr N --tier T [--allowed-signers FILE] [--docs-root D] [--brief-dir D] [--container-digest D]` | PRC-06 | The PR's current head has no valid attestation, or any input it binds no longer matches, or its steps are not the ones `ci` runs, or a step failed or skipped for a reason that no longer holds |
-| `merge-gate --pr N --tier T [--merge] [--allowed-signers FILE] [--docs-root D] [--brief-dir D] [--container-digest D]` | PRC-04 | Any check of the merge rule fails: human approval of the head, code owners, attestation, verifier pass, up to date and mergeable, merge authority in the brief. With `--merge` and every check passing, it merges |
+| `merge-gate --pr N --tier T [--merge] [--allowed-signers FILE] [--docs-root D] [--brief-dir D] [--container-digest D]` | PRC-04 | Any check of the merge rule fails: human approval of the head, code owners, attestation, verifier pass, up to date and mergeable, merge authority in the brief, critical-change controls, default-branch base. With `--merge` and every check passing, and the base unmoved, it merges |
 
 Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.12 or later, standard library only.
 
@@ -85,16 +85,26 @@ python -m dev_process_tools merge-gate --pr <number> --tier lite --container-dig
 python -m dev_process_tools merge-gate --pr <number> --tier lite --container-digest <pinned digest> --merge  # merge if every check passes
 ```
 
-It reports one line per check, each under PRC-04, and fails unless all six hold:
+It reports one line per check, each under PRC-04, and fails unless all eight hold:
 
 1. **Human approval.** For some login, the newest submitted review is `APPROVED` and was made on the current head commit; that login is a principal in the allowed signers file and is not the PR author. A login not in that file is not human and never counts.
-2. **Code owners.** For each changed path, the last matching rule of `CODEOWNERS` (`.github/`, the root or `docs/`) names an owner who approved under 1. A team owner `@org/team` is resolved through `gh api`; an e-mail owner cannot approve.
+2. **Code owners.** For each changed path (a rename counts under both its old and its new path), the last matching rule of `CODEOWNERS` (`.github/`, the root or `docs/`) names an owner who approved under 1. A team owner `@org/team` is resolved through `gh api`; an e-mail owner cannot approve.
 3. **Attestation.** `attest-verify` passes with the same options.
-4. **Verifier.** The newest PR comment that starts `**Verdict:**` and names the full head SHA has the verdict line `**Verdict:** Pass` or `**Verdict:** Pass with minor findings`.
+4. **Verifier.** No PR comment that names the full head SHA has a line starting `**Verdict:**` other than `**Verdict:** Pass` or `**Verdict:** Pass with minor findings`, whoever wrote it, even if a pass is newer. And a comment that starts with a passing verdict line and names the head was posted by a login listed in `.github/verifiers` that is neither the PR author nor an approver counted under 1. `.github/verifiers` lists one login per line; `#` starts a comment. A missing file, or one that lists no login, fails this check.
 5. **Up to date and mergeable.** GitHub reports the PR `MERGEABLE`, and the attestation's base is the current tip of the base branch.
 6. **Brief.** The brief `docs/briefs/<task-id>.md` (`--brief-dir`), found from the branch name, has a "Commit authority" row containing "merge agent merges".
+7. **Critical change.** The PR is critical when the brief's "Critical change" row starts with `yes`, or a changed path matches a critical `CODEOWNERS` rule. A rule is critical when the nearest comment line above it, with no blank line between, contains `CA-<number>`, so one such comment covers the block of rules below it:
 
-The allowed signers file, `CODEOWNERS` and the brief are read from the PR's base commit, so a PR cannot add its own approver, owner or merge authority. With `--merge` and every check passing it runs `gh pr merge <number> --merge --match-head-commit <head>` with a body of one `Approved-by: <login>` line per counted approver and `Attestation: <comment URL>`; with any failure it never merges. Without `--merge` it only reports.
+   ```text
+   # CA-10: CI and enforcement configuration
+   /.github/ @org/process-owners
+   /ruff.toml @org/process-owners
+   ```
+
+   A critical PR also needs at least two approvers under 1, one of whom is not the brief's author (the login GitHub links to the first commit of the brief on the base) and has posted an own attestation of the head that passes `attest-verify`.
+8. **Base branch.** The PR's base is the repository's default branch.
+
+The allowed signers file, `.github/verifiers`, `CODEOWNERS` and the brief are read from the PR's base commit, so a PR cannot add its own approver, verifier, owner or merge authority. With `--merge` and every check passing it re-reads the tip of the base branch; if it moved since the checks, it does not merge and says so (exit 1). Otherwise it runs `gh pr merge <number> --merge --match-head-commit <head>` with a body of one `Approved-by: <login>` line per counted approver and `Attestation: <comment URL>`; with any failure it never merges. Without `--merge` it only reports.
 
 ## Development
 
@@ -113,8 +123,8 @@ Lint configuration is the coding-guidelines baseline (`ruff-baseline.toml`, `myp
 
 | Version | Adds |
 |---|---|
-| 0.5.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
-| 0.6.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
+| 0.6.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
+| 0.7.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
 | later | Ledger completeness (PRC-25), rework counting (PRC-26), brief load budget (PRC-29), verifier family check (PRC-09) |
 
 ## Versioning

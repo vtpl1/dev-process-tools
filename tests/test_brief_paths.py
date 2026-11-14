@@ -1,6 +1,7 @@
 import unittest
 
 from dev_process_tools import brief_paths
+from dev_process_tools.git import diff_names
 from tests.git_fixture import GitFixture
 
 BRIEF = "| Field | Value |\n|---|---|\n| Allowed paths | `src/alarms/`, `tests/alarms/**` |\n"
@@ -40,6 +41,47 @@ class CheckTest(unittest.TestCase):
                 repository.root / "docs/briefs/T-001.md", "main", "HEAD", repository.root
             )
         self.assertEqual([finding.location for finding in findings], ["src/users/user.py"])
+
+    def _locations(self, base_files: dict[str, str], change: list[tuple[str, str]]) -> list[str]:
+        """Commit `base_files` on main, apply `change` (mv or write) on a branch, check it."""
+        with GitFixture() as repository:
+            for path, text in base_files.items():
+                repository.write(path, text)
+            repository.commit("Initial")
+            repository.git("switch", "-q", "-c", "impl/T-001-alarms")
+            repository.write("docs/briefs/T-001.md", BRIEF)
+            for source, target in change:
+                if source:
+                    repository.move(source, target)
+                else:
+                    repository.write(target, "z = 1\n")
+            repository.commit("T-001: change")
+            findings = brief_paths.check(
+                repository.root / "docs/briefs/T-001.md", "main", "HEAD", repository.root
+            )
+        return [finding.location for finding in findings]
+
+    def test_rename_into_the_allowed_paths_reports_the_old_path(self) -> None:
+        base = {"src/users/user.py": "y = 1\n"}
+        locations = self._locations(base, [("src/users/user.py", "src/alarms/user.py")])
+        self.assertEqual(locations, ["src/users/user.py"])
+
+    def test_non_ascii_path_is_reported_unquoted(self) -> None:
+        locations = self._locations({"README.md": "x\n"}, [("", "src/users/é x.py")])
+        self.assertEqual(locations, ["src/users/é x.py"])
+
+
+class DiffNamesTest(unittest.TestCase):
+    def test_lists_both_paths_of_a_rename_and_unquoted_names(self) -> None:
+        with GitFixture() as repository:
+            repository.write("a/old name.md", "# Old\n")
+            repository.commit("Initial")
+            repository.git("switch", "-q", "-c", "work")
+            repository.move("a/old name.md", "b/new name.md")
+            repository.write("b/éè.md", "# Accent\n")
+            repository.commit("Move")
+            names = diff_names("main", "work", repository.root)
+        self.assertEqual(sorted(names), ["a/old name.md", "b/new name.md", "b/éè.md"])
 
 
 if __name__ == "__main__":

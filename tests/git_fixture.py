@@ -54,6 +54,11 @@ class GitFixture:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="\n")
 
+    def move(self, source: str, target: str) -> None:
+        """Move a tracked file with `git mv`, creating the target's directories."""
+        (self.root / target).parent.mkdir(parents=True, exist_ok=True)
+        self.git("mv", source, target)
+
     def commit(self, message: str) -> None:
         """Stage everything and commit."""
         self.git("add", "-A")

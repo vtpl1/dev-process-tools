@@ -2,6 +2,18 @@
 
 > Every change to a check, its rule or its behaviour, newest first. Versioning: [README](README.md#versioning).
 
+## 0.5.0 (2026-11-14)
+
+Stricter `merge-gate` (PRC-04), closing the six findings of the T-002 verification (PR #8). It now has eight checks.
+
+- Verifier: a pass counts only from a login listed in `.github/verifiers` of the base commit (one per line, `#` starts a comment) that is neither the PR author nor a counted approver. Any verdict line other than a pass in a comment naming the head blocks, whoever posted it and even under a newer pass. A missing or empty `.github/verifiers` fails the check.
+- Changed paths are read with `git diff -z --no-renames --name-only` and split on NUL, so a rename counts under both its paths and a non-ASCII path is matched as committed. This is the shared helper, so `brief-paths` (PRC-03) now also reports the old path of a rename.
+- New check "critical change": a PR whose brief's "Critical change" row starts with `yes`, or that changes a path under a `CODEOWNERS` rule whose nearest comment line above (no blank line between) names `CA-<number>`, needs two counted approvers, one of them not the brief's author (the login GitHub links to the brief's first commit on the base) with an own attestation of the head that passes `attest-verify`.
+- New check "base branch": the PR's base must be the repository's default branch.
+- With `--merge`, the base tip is re-read just before `gh pr merge`; if it moved since the checks, the gate does not merge and fails, saying so.
+- `attest.verification` takes an optional signer, counting only that login's attestations.
+- Roadmap: the VRTCX extraction moves to 0.6.0.
+
 ## 0.4.0 (2026-11-14)
 
 - New `merge-gate --pr N --tier T [--merge]` (PRC-04): the merge agent's checks of guidelines `process/source-control-and-release.md` §2.3. It fails unless a login in the allowed signers file other than the PR author approved the current head as its newest review, a code owner (users, or teams resolved through `gh api`) of every changed path approved, `attest-verify` passes, the newest verification report naming the head records a pass, the PR is mergeable and the attestation's base is the current base, and the brief's "Commit authority" row says "merge agent merges". Signers, `CODEOWNERS` and the brief are read from the base commit. `--merge` merges with `gh pr merge --match-head-commit` only when every check passes, naming the approvers and the attestation in the merge commit body.

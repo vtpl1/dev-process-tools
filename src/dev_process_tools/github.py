@@ -116,6 +116,18 @@ class MergeGitHub(GitHub, Protocol):
         """Return the logins of the members of `organisation/team`."""
         ...
 
+    def default_branch(self) -> str:
+        """Return the name of the repository's default branch."""
+        ...
+
+    def base_tip(self, base_ref: str) -> str:
+        """Return the commit SHA at the tip of branch `base_ref` now."""
+        ...
+
+    def commit_author(self, sha: str) -> str:
+        """Return the login GitHub links to the author of commit `sha`, or "" if none."""
+        ...
+
     def merge(self, number: int, head_sha: str, body: str) -> None:
         """Merge the PR with a merge commit, only if its head is still `head_sha`."""
         ...
@@ -178,8 +190,7 @@ class GhCli:
         names = "baseRefName,headRefOid,headRefName,title,body,labels"
         fields = _object(self._gh(["pr", "view", str(number), "--json", names]), what)
         base_ref = _text(fields.get("baseRefName"), what)
-        branch = f"repos/{self.repository()}/commits/heads/{base_ref}"
-        base_sha = self._gh(["api", branch, "--jq", ".sha"]).strip()
+        base_sha = self.base_tip(base_ref)
         body = fields.get("body") or ""
         return PullRequest(
             number,
@@ -256,6 +267,18 @@ class GhCli:
         what = f"members of {organisation}/{team}"
         path = f"orgs/{organisation}/teams/{team}/members"
         return [_text(item.get("login"), what) for item in self._items(path, what)]
+
+    def default_branch(self) -> str:
+        jq = ".defaultBranchRef.name"
+        return self._gh(["repo", "view", "--json", "defaultBranchRef", "--jq", jq]).strip()
+
+    def base_tip(self, base_ref: str) -> str:
+        branch = f"repos/{self.repository()}/commits/heads/{base_ref}"
+        return self._gh(["api", branch, "--jq", ".sha"]).strip()
+
+    def commit_author(self, sha: str) -> str:
+        path = f"repos/{self.repository()}/commits/{sha}"
+        return self._gh(["api", path, "--jq", '.author.login // ""']).strip()
 
     def merge(self, number: int, head_sha: str, body: str) -> None:
         arguments = ["pr", "merge", str(number), "--merge", "--match-head-commit", head_sha]
