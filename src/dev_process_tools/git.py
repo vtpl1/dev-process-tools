@@ -21,6 +21,7 @@ __all__ = [
     "diff_names",
     "diff_status",
     "diff_text",
+    "file_at",
     "merge_tree",
     "merged_worktree",
     "resolve_commit",
@@ -116,6 +117,13 @@ def diff_text(base: str, head: str, cwd: Path) -> str:
 def resolve_commit(ref: str, cwd: Path) -> str:
     """Return the full commit SHA that `ref` names."""
     return _run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], cwd).strip()
+
+
+def file_at(commit: str, path: str, cwd: Path) -> str | None:
+    """Return the text of `path` as committed in `commit`, or None when it has no such file."""
+    if not _run_git(["ls-tree", "--name-only", commit, "--", path], cwd).strip():
+        return None
+    return _run_git(["show", f"{commit}:{path}"], cwd)
 
 
 def config_value(name: str, cwd: Path) -> str:

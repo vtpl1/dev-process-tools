@@ -15,7 +15,7 @@ Process checks for AI-agent-driven development: each one enforces a rule of the 
 | `links [ROOT]` | PRC-21 | A relative link or a `§` section reference does not resolve |
 | `suppressions [ROOT]` | GEN-7 | A `lint-suppressions.yaml` entry is incomplete, expired or names a missing path, or a ruff per-file ignore loosens the baseline without an entry |
 | `ci --base REF [--merge --head REF] [--head-ref BRANCH] [--pr-text FILE] [--tier T] [--docs-root D] [--brief-dir D] [--skip-test-weakening] [--attest --pr N [--key KEY]]` | all of the above; PRC-06 | Any step of a pull request's process checks fails; this is the command `process-checks.yml` runs. With `--attest` a passing run is signed and posted to the PR |
-| `attest-verify --pr N [--allowed-signers FILE] [--container-digest D]` | PRC-06 | The PR's current head has no attestation, or its signature, base, merge tree, tools version or container digest does not match |
+| `attest-verify --pr N [--allowed-signers FILE] [--container-digest D]` | PRC-06 | The PR's current head has no attestation, or its signature, base, merge tree, tools version or container digest does not match, or it records a failed step or an unknown tier |
 
 Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.12 or later, standard library only.
 
@@ -73,7 +73,7 @@ python -m dev_process_tools attest-verify --pr <number> --container-digest <pinn
 
 `--attest` needs `--merge` and `--pr`, and runs only on a run with no failures, whose head is the PR head and whose base is the current tip of the PR's base branch. It signs a canonical JSON payload (repository, PR, base and head, the `git merge-tree --write-tree` result, tools version, `DEV_CONTAINER_DIGEST` or `none`, tier, each step's result, signer, UTC time) with `ssh-keygen -Y sign -n dev-process-tools`, using `--key` or `git config user.signingkey`. The signer is the `gh` login. It posts the payload and signature as one PR comment and sets the `process` status of the head commit to success, linking to that comment.
 
-`attest-verify` takes the newest attestation comment for the PR's current head and passes only if the signature verifies for its signer against the allowed signers file (default `.github/allowed_signers`, lines of `<login> <public key>`), the base and merge tree match the PR as it is now, the tools version equals the running one, and the digest equals `--container-digest` when given. A new commit or a moved base invalidates the attestation. Fetch the base and head first; the merge tree is computed locally. GitHub is reached only through `gh`, which must be logged in.
+`attest-verify` takes the newest attestation comment for the PR's current head posted by the signer the payload names; comments by anyone else are ignored. It passes only if the signature verifies for its signer against the allowed signers file as committed in the PR's base commit (default `.github/allowed_signers`, lines of `<login> <public key>`), so a PR cannot add its own signer; every recorded step is PASS or SKIP and the tier is `lite` or `full`; the base and merge tree match the PR as it is now, the tools version equals the running one, and the digest equals `--container-digest` when given. A new commit or a moved base invalidates the attestation. Fetch the base and head first; the merge tree is computed locally. GitHub is reached only through `gh`, which must be logged in.
 
 ## Development
 

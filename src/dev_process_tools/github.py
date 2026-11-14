@@ -30,10 +30,11 @@ class PullRequest:
 
 @dataclass(frozen=True, slots=True)
 class Comment:
-    """One PR conversation comment."""
+    """One PR conversation comment and the GitHub login of its author."""
 
     url: str
     body: str
+    author: str
 
 
 class GitHub(Protocol):
@@ -117,9 +118,12 @@ class GhCli:
             for item in page:
                 if not isinstance(item, dict):
                     raise GitHubResponseError(what)
-                comments.append(
-                    Comment(_text(item.get("html_url"), what), _text(item.get("body"), what))
-                )
+                user = item.get("user")
+                if not isinstance(user, dict):
+                    raise GitHubResponseError(what)
+                url = _text(item.get("html_url"), what)
+                body = _text(item.get("body"), what)
+                comments.append(Comment(url, body, _text(user.get("login"), what)))
         return comments
 
     def post_comment(self, number: int, body: str) -> str:

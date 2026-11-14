@@ -102,10 +102,9 @@ def _ci(arguments: argparse.Namespace) -> list[Finding]:
 
 
 def _attest_verify(arguments: argparse.Namespace) -> list[Finding]:
-    allowed_signers: Path = arguments.allowed_signers
-    if not allowed_signers.is_absolute():
-        allowed_signers = arguments.repository / allowed_signers
-    request = attest.VerifyRequest(arguments.pr, allowed_signers, arguments.container_digest)
+    request = attest.VerifyRequest(
+        arguments.pr, arguments.allowed_signers, arguments.container_digest
+    )
     return attest.verify(request, GhCli(arguments.repository), arguments.repository)
 
 
@@ -132,7 +131,11 @@ def _add_attest_verify(commands: Subcommands) -> None:
         "attest-verify", help="PRC-06: the PR's attestation is valid for it as it is now"
     )
     parser.add_argument("--pr", type=int, required=True, help="pull request number")
-    parser.add_argument("--allowed-signers", type=Path, default=Path(".github/allowed_signers"))
+    parser.add_argument(
+        "--allowed-signers",
+        default=".github/allowed_signers",
+        help="repository path, read from the PR's base commit",
+    )
     parser.add_argument("--container-digest", default="", help="the pinned dev container digest")
     parser.add_argument("--repository", type=Path, default=Path())
     parser.set_defaults(handler=_attest_verify)

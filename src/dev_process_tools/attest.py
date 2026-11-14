@@ -12,11 +12,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from dev_process_tools import __version__
+from dev_process_tools import __version__, size
 from dev_process_tools.ci import CiReport
 from dev_process_tools.findings import Finding, Level, ToolError
-from dev_process_tools.git import ProgramError, config_value, merge_tree, run_program
-from dev_process_tools.github import Comment, GitHub
+from dev_process_tools.git import ProgramError, config_value, file_at, merge_tree, run_program
+from dev_process_tools.github import Comment, GitHub, PullRequest
 
 __all__ = [
     "MARKER",
@@ -61,17 +61,18 @@ class AttestationRefusedError(ToolError):
 
 
 class AllowedSignersMissingError(ToolError):
-    """The allowed signers file does not exist."""
+    """The base commit has no allowed signers file."""
 
-    def __init__(self, path: Path) -> None:
-        super().__init__(f"allowed signers file {path.as_posix()} not found")
+    def __init__(self, path: str, commit: str) -> None:
+        super().__init__(f"allowed signers file {path} not found in base commit {commit}")
 
 
 @dataclass(frozen=True, slots=True)
 class Attestation:
-    """A posted attestation: the exact signed payload text, its parsed form and signature."""
+    """A posted attestation: its author, the signed payload text, its parsed form and signature."""
 
     url: str
+    author: str
     payload_text: str
     payload: dict[str, object]
     signature: str
@@ -137,7 +138,7 @@ def parse_comment(comment: Comment) -> Attestation | None:
     if not isinstance(payload, dict):
         return None
     signature = "\n".join(line.strip() for line in blocks["sshsig"].splitlines())
-    return Attestation(comment.url, blocks["json"], payload, signature)
+    return Attestation(comment.url, comment.author, blocks["json"], payload, signature)
 
 
 def _payload(
@@ -202,16 +203,56 @@ def attest(
 
 @dataclass(frozen=True, slots=True)
 class VerifyRequest:
-    """What `verify` checks against."""
+    """What `verify` checks against.
+
+    `allowed_signers` is a repository path, read from the PR's base commit so that the PR
+    cannot add its own signer.
+    """
 
     number: int
-    allowed_signers: Path
+    allowed_signers: str
     container_digest: str = ""
 
 
 def _newest_for_head(attestations: list[Attestation], head: str) -> Attestation | None:
     matching = [item for item in attestations if item.payload.get("head") == head]
     return matching[-1] if matching else None
+
+
+def _by_signer(attestation: Attestation) -> bool:
+    """Only the signer may post their attestation; anyone else's comment is ignored."""
+    return attestation.author == attestation.payload.get("signer")
+
+
+def _run_problems(payload: dict[str, object]) -> list[str]:
+    """Return why the attested run is not a passing run of a known tier.
+
+    `ci` marks a step SKIP only for a reason it accepts, so PASS and SKIP are passes.
+    """
+    problems = []
+    tiers = [tier.value for tier in size.Tier]
+    if payload.get("tier") not in tiers:
+        problems.append(f"tier is {payload.get('tier')!r}, not one of {tiers}")
+    steps = payload.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return [*problems, "the attestation records no steps"]
+    for step in steps:
+        result = step.get("result") if isinstance(step, dict) else None
+        if result not in {"PASS", "SKIP"}:
+            name = step.get("name") if isinstance(step, dict) else step
+            problems.append(f"step {name!r} is {result!r}, not a pass")
+    return problems
+
+
+def _allowed_signers_file(
+    request: VerifyRequest, base: str, repository: Path, directory: Path
+) -> Path:
+    text = file_at(base, request.allowed_signers, repository)
+    if text is None:
+        raise AllowedSignersMissingError(request.allowed_signers, base)
+    path = directory / "allowed_signers"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
 
 
 def _mismatches(
@@ -225,13 +266,29 @@ def _mismatches(
 
 
 def verify(request: VerifyRequest, github: GitHub, repository: Path) -> list[Finding]:
-    """Check the newest attestation of the PR's current head against the PR as it is now."""
-    if not request.allowed_signers.is_file():
-        raise AllowedSignersMissingError(request.allowed_signers)
+    """Check the newest attestation of the PR's current head against the PR as it is now.
+
+    Only comments posted by the payload's signer count. Raises AllowedSignersMissingError
+    when the PR's base commit has no allowed signers file.
+    """
     pull_request = github.pull_request(request.number)
+    with tempfile.TemporaryDirectory(prefix="dev-process-tools-") as directory:
+        allowed_signers = _allowed_signers_file(
+            request, pull_request.base_sha, repository, Path(directory)
+        )
+        return _verify(request, pull_request, allowed_signers, github, repository)
+
+
+def _verify(
+    request: VerifyRequest,
+    pull_request: PullRequest,
+    allowed_signers: Path,
+    github: GitHub,
+    repository: Path,
+) -> list[Finding]:
     location = f"PR #{request.number}"
     found = [parse_comment(comment) for comment in github.comments(request.number)]
-    attestations = [item for item in found if item is not None]
+    attestations = [item for item in found if item is not None and _by_signer(item)]
     attestation = _newest_for_head(attestations, pull_request.head_sha)
     if attestation is None:
         message = f"no attestation for head {pull_request.head_sha}"
@@ -241,7 +298,7 @@ def verify(request: VerifyRequest, github: GitHub, repository: Path) -> list[Fin
     findings = []
     signer = attestation.payload.get("signer")
     if not isinstance(signer, str) or not signature_verifies(
-        attestation.payload_text, attestation.signature, signer, request.allowed_signers
+        attestation.payload_text, attestation.signature, signer, allowed_signers
     ):
         message = f"signature by {signer!r} does not verify against the allowed signers"
         findings.append(Finding(Level.FAIL, RULE, attestation.url, message))
@@ -258,6 +315,10 @@ def verify(request: VerifyRequest, github: GitHub, repository: Path) -> list[Fin
     for field, attested, current in _mismatches(attestation, expected):
         message = f"{field} is {attested!r} in the attestation but {current!r} now"
         findings.append(Finding(Level.FAIL, RULE, attestation.url, message))
+    findings.extend(
+        Finding(Level.FAIL, RULE, attestation.url, problem)
+        for problem in _run_problems(attestation.payload)
+    )
     if not findings:
         message = f"attestation of {pull_request.head_sha} by {signer} verified"
         findings.append(Finding(Level.INFO, RULE, attestation.url, message))
