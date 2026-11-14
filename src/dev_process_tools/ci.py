@@ -14,7 +14,7 @@ from dev_process_tools import attribution, brief_paths, links, size, suppression
 from dev_process_tools.findings import Finding, Level
 from dev_process_tools.git import merged_worktree, resolve_commit
 
-__all__ = ["RULE", "STEPS", "CiOptions", "StepResult", "run", "task_id"]
+__all__ = ["RULE", "STEPS", "CiOptions", "CiReport", "StepResult", "report", "run", "task_id"]
 
 RULE = "CI"
 _TASK_ID = re.compile(r"^[a-z]+/([A-Z]+[0-9]*-[0-9]+)-")
@@ -43,6 +43,16 @@ class StepResult:
     rule: str
     findings: list[Finding]
     skipped: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CiReport:
+    """A whole run: the commits checked, every finding, and each step's verdict."""
+
+    base: str
+    head: str
+    findings: list[Finding]
+    verdicts: list[tuple[str, str]]
 
 
 type Step = Callable[[Path, CiOptions, str], StepResult]
@@ -109,31 +119,48 @@ STEPS: tuple[Step, ...] = (
 )
 
 
-def _summary(result: StepResult) -> list[Finding]:
+def _verdict(result: StepResult) -> str:
     if result.skipped:
-        return [Finding(Level.INFO, result.rule, "ci", f"SKIP {result.name}: {result.skipped}")]
-    verdict = "FAIL" if any(f.level is Level.FAIL for f in result.findings) else "PASS"
+        return "SKIP"
+    return "FAIL" if any(f.level is Level.FAIL for f in result.findings) else "PASS"
+
+
+def _summary(result: StepResult) -> list[Finding]:
+    verdict = _verdict(result)
+    if result.skipped:
+        return [
+            Finding(Level.INFO, result.rule, "ci", f"{verdict} {result.name}: {result.skipped}")
+        ]
     return [*result.findings, Finding(Level.INFO, result.rule, "ci", f"{verdict} {result.name}")]
 
 
-def _run_steps(root: Path, options: CiOptions, base: str) -> list[Finding]:
+def _run_steps(root: Path, options: CiOptions, base: str, head: str) -> CiReport:
     checked = resolve_commit("HEAD", root)
     header = Finding(Level.INFO, RULE, "ci", f"checked {checked} against base {base}")
     findings = [header]
+    verdicts = []
     for step in STEPS:
-        findings += _summary(step(root, options, base))
-    return findings
+        result = step(root, options, base)
+        findings += _summary(result)
+        verdicts.append((result.name, _verdict(result)))
+    return CiReport(base, head, findings, verdicts)
 
 
-def run(repository: Path, options: CiOptions, *, merge: bool) -> list[Finding]:
-    """Run every step and return all findings plus one INFO line per step.
+def report(repository: Path, options: CiOptions, *, merge: bool) -> CiReport:
+    """Run every step and return the commits checked, all findings and each step's verdict.
 
     With `merge`, the steps run on a temporary merge of `options.head` into `options.base`,
-    as a pull-request CI run does; otherwise they run on `repository` as it is.
+    as a pull-request CI run does; otherwise they run on `repository` as it is, and the
+    head is its `HEAD`.
     """
     base = resolve_commit(options.base, repository)
     if not merge:
-        return _run_steps(repository, options, base)
+        return _run_steps(repository, options, base, resolve_commit("HEAD", repository))
     head = resolve_commit(options.head, repository)
     with merged_worktree(repository, base, head) as worktree:
-        return _run_steps(worktree, options, base)
+        return _run_steps(worktree, options, base, head)
+
+
+def run(repository: Path, options: CiOptions, *, merge: bool) -> list[Finding]:
+    """Run every step and return all findings plus one INFO line per step (see `report`)."""
+    return report(repository, options, merge=merge).findings

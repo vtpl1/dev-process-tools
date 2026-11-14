@@ -1,4 +1,7 @@
-"""Git access for the checks: read-only queries, plus a temporary merge worktree for `ci`."""
+"""Git access for the checks: read-only queries, plus a temporary merge worktree for `ci`.
+
+`run_program` is the package's only subprocess call; `gh` and `ssh-keygen` also go through it.
+"""
 
 import shutil
 import subprocess
@@ -12,12 +15,16 @@ from dev_process_tools.findings import ToolError
 __all__ = [
     "GIT_TIMEOUT_SECONDS",
     "GitError",
+    "ProgramError",
     "commit_messages",
+    "config_value",
     "diff_names",
     "diff_status",
     "diff_text",
+    "merge_tree",
     "merged_worktree",
     "resolve_commit",
+    "run_program",
 ]
 
 _MERGE_IDENTITY = ("-c", "user.name=dev-process-tools", "-c", "user.email=ci@localhost")
@@ -27,21 +34,33 @@ _RECORD_SEPARATOR = "\x1e"
 _FIELD_SEPARATOR = "\x00"
 
 
-class GitError(ToolError):
+class ProgramError(ToolError):
+    """An external program is missing, failed or timed out."""
+
+    def __init__(self, program: str, command: list[str], problem: str) -> None:
+        super().__init__(f"{program} {' '.join(command)}: {problem}")
+
+
+class GitError(ProgramError):
     """git is missing, failed or timed out."""
 
     def __init__(self, command: list[str], problem: str) -> None:
-        super().__init__(f"git {' '.join(command)}: {problem}")
+        super().__init__("git", command, problem)
 
 
-def _run_git(args: list[str], cwd: Path) -> str:
-    git = shutil.which("git")
-    if git is None:
-        raise GitError(args, "git is not on PATH")
+def run_program(program: str, args: list[str], cwd: Path, input_text: str | None = None) -> str:
+    """Run `program` resolved on PATH with an argument list, never a shell; return its stdout.
+
+    Raises ProgramError when the program is missing, exits non-zero or times out.
+    """
+    executable = shutil.which(program)
+    if executable is None:
+        raise ProgramError(program, args, f"{program} is not on PATH")
     try:
         completed = subprocess.run(
-            [git, *args],
+            [executable, *args],
             cwd=cwd,
+            input=input_text,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -49,10 +68,19 @@ def _run_git(args: list[str], cwd: Path) -> str:
             timeout=GIT_TIMEOUT_SECONDS,
         )
     except subprocess.CalledProcessError as error:
-        raise GitError(args, error.stderr.strip()) from error
+        problem = (error.stderr or error.stdout or f"exit {error.returncode}").strip()
+        raise ProgramError(program, args, problem) from error
     except subprocess.TimeoutExpired as error:
-        raise GitError(args, f"timed out after {GIT_TIMEOUT_SECONDS} s") from error
+        raise ProgramError(program, args, f"timed out after {GIT_TIMEOUT_SECONDS} s") from error
     return completed.stdout
+
+
+def _run_git(args: list[str], cwd: Path) -> str:
+    try:
+        return run_program("git", args, cwd)
+    except ProgramError as error:
+        message = str(error).removeprefix(f"git {' '.join(args)}: ")
+        raise GitError(args, message) from error
 
 
 def commit_messages(revision_range: str, cwd: Path) -> list[tuple[str, str]]:
@@ -88,6 +116,19 @@ def diff_text(base: str, head: str, cwd: Path) -> str:
 def resolve_commit(ref: str, cwd: Path) -> str:
     """Return the full commit SHA that `ref` names."""
     return _run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], cwd).strip()
+
+
+def config_value(name: str, cwd: Path) -> str:
+    """Return the value of git configuration `name`, or an empty string when it is unset."""
+    return _run_git(["config", "--default", "", "--get", name], cwd).strip()
+
+
+def merge_tree(base: str, head: str, cwd: Path) -> str:
+    """Return the tree object ID of merging `head` into `base`, without touching any checkout.
+
+    Raises GitError when the merge conflicts.
+    """
+    return _run_git(["merge-tree", "--write-tree", base, head], cwd).splitlines()[0].strip()
 
 
 @contextmanager

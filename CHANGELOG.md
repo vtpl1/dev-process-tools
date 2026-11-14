@@ -2,6 +2,13 @@
 
 > Every change to a check, its rule or its behaviour, newest first. Versioning: [README](README.md#versioning).
 
+## 0.3.0 (2026-11-14)
+
+- New `ci --attest --pr N` (PRC-06): signs a passing `ci --merge` run with the human's SSH key, bound to the merge tree, tools version and container digest, posts it as a PR comment and sets the `process` commit status of the head.
+- New `attest-verify --pr N` (PRC-06): passes only when the newest attestation of the PR's current head verifies against the allowed signers file and matches the PR's current base, merge tree, tools version and, when given, container digest.
+- GitHub access goes through `gh` behind one interface; every subprocess call, including `gh` and `ssh-keygen`, now goes through the single runner in `git.py`.
+- Roadmap: merge gate at 0.4.0; the VRTCX extraction moves to 0.5.0.
+
 ## 0.2.0 (2026-10-10)
 
 - New `ci` command: every process check of a pull request in one command, with the same steps and skip rules as the reusable workflow. `--merge` checks the merge of the PR head into its base in a temporary worktree, as `actions/checkout` does for `pull_request`, so a PR can be checked locally when GitHub Actions cannot run.

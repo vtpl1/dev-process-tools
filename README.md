@@ -2,7 +2,7 @@
 
 Process checks for AI-agent-driven development: each one enforces a rule of the software-development-guidelines enforcement map, so the rule fails CI instead of relying on goodwill.
 
-**Version:** 0.2.0 (2026-10-10). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
+**Version:** 0.3.0 (2026-11-14). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
 
 ## Checks
 
@@ -14,7 +14,8 @@ Process checks for AI-agent-driven development: each one enforces a rule of the 
 | `size [ROOT] [--tier lite\|full] [--report] [--explained]` | PRC-21 | A document passes a hard limit, a requirement row passes 60 words, or an always-loaded file passes its soft limit |
 | `links [ROOT]` | PRC-21 | A relative link or a `§` section reference does not resolve |
 | `suppressions [ROOT]` | GEN-7 | A `lint-suppressions.yaml` entry is incomplete, expired or names a missing path, or a ruff per-file ignore loosens the baseline without an entry |
-| `ci --base REF [--merge --head REF] [--head-ref BRANCH] [--pr-text FILE] [--tier T] [--docs-root D] [--brief-dir D] [--skip-test-weakening]` | all of the above | Any step of a pull request's process checks fails; this is the command `process-checks.yml` runs |
+| `ci --base REF [--merge --head REF] [--head-ref BRANCH] [--pr-text FILE] [--tier T] [--docs-root D] [--brief-dir D] [--skip-test-weakening] [--attest --pr N [--key KEY]]` | all of the above; PRC-06 | Any step of a pull request's process checks fails; this is the command `process-checks.yml` runs. With `--attest` a passing run is signed and posted to the PR |
+| `attest-verify --pr N [--allowed-signers FILE] [--container-digest D]` | PRC-06 | The PR's current head has no attestation, or its signature, base, merge tree, tools version or container digest does not match |
 
 Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.12 or later, standard library only.
 
@@ -61,6 +62,19 @@ python -m dev_process_tools ci --merge --base origin/main --head origin/<branch>
 
 It prints one `PASS`, `FAIL` or `SKIP` line per step, with the commit checked and its base, and exits `1` on any failure. The merge is made in a temporary worktree that is removed afterwards; the repository's own checkout is not touched. Add `--skip-test-weakening` only when a human has applied the `test-change-approved` label. Without `--merge`, the steps run on the current checkout against `--base`.
 
+## Attest a local run
+
+No hosted runner is trusted; a human's signed attestation of a passing `ci --merge` run stands in for it (guidelines `process/source-control-and-release.md` §3.1).
+
+```sh
+python -m dev_process_tools ci --merge --base origin/main --head origin/<branch>   --head-ref <branch> --pr-text pr.txt --tier lite --attest --pr <number>
+python -m dev_process_tools attest-verify --pr <number> --container-digest <pinned digest>
+```
+
+`--attest` needs `--merge` and `--pr`, and runs only on a run with no failures, whose head is the PR head and whose base is the current tip of the PR's base branch. It signs a canonical JSON payload (repository, PR, base and head, the `git merge-tree --write-tree` result, tools version, `DEV_CONTAINER_DIGEST` or `none`, tier, each step's result, signer, UTC time) with `ssh-keygen -Y sign -n dev-process-tools`, using `--key` or `git config user.signingkey`. The signer is the `gh` login. It posts the payload and signature as one PR comment and sets the `process` status of the head commit to success, linking to that comment.
+
+`attest-verify` takes the newest attestation comment for the PR's current head and passes only if the signature verifies for its signer against the allowed signers file (default `.github/allowed_signers`, lines of `<login> <public key>`), the base and merge tree match the PR as it is now, the tools version equals the running one, and the digest equals `--container-digest` when given. A new commit or a moved base invalidates the attestation. Fetch the base and head first; the merge tree is computed locally. GitHub is reached only through `gh`, which must be logged in.
+
 ## Development
 
 ```sh
@@ -78,8 +92,9 @@ Lint configuration is the coding-guidelines baseline (`ruff-baseline.toml`, `myp
 
 | Version | Adds |
 |---|---|
-| 0.3.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
-| 0.4.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
+| 0.4.0 | `merge-gate` for the merge agent (PRC-04) |
+| 0.5.0 | Generalised from VRTCX `tools/docs`: ID register and claims (PRC-19), no-loss shortening check (PRC-22), index generation and freshness (PRC-23), ID lookup, task status from branches and PRs |
+| 0.6.0 | Branch name and brief existence (PRC-01, PRC-02), test-author and implementer path rules (PRC-10), `CODEOWNERS` covers critical areas (PRC-08), `agent-config.yaml` validation (PRC-24), PR hand-off sections (PRC-18, PRC-30) |
 | later | Ledger completeness (PRC-25), rework counting (PRC-26), brief load budget (PRC-29), verifier family check (PRC-09) |
 
 ## Versioning
