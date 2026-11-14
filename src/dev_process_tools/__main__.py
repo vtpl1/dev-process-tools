@@ -16,6 +16,7 @@ from dev_process_tools import (
     brief_paths,
     ci,
     links,
+    merge_gate,
     size,
     suppressions,
     weakening,
@@ -115,8 +116,8 @@ def _ci(arguments: argparse.Namespace) -> list[Finding]:
         return [*report.findings, *attest.attest(report, request, github, arguments.repository)]
 
 
-def _attest_verify(arguments: argparse.Namespace) -> list[Finding]:
-    request = attest.VerifyRequest(
+def _verify_request(arguments: argparse.Namespace) -> attest.VerifyRequest:
+    return attest.VerifyRequest(
         number=arguments.pr,
         allowed_signers=arguments.allowed_signers,
         tier=size.Tier(arguments.tier),
@@ -125,7 +126,16 @@ def _attest_verify(arguments: argparse.Namespace) -> list[Finding]:
         brief_dir=arguments.brief_dir,
         today=_today(),
     )
+
+
+def _attest_verify(arguments: argparse.Namespace) -> list[Finding]:
+    request = _verify_request(arguments)
     return attest.verify(request, GhCli(arguments.repository), arguments.repository)
+
+
+def _merge_gate(arguments: argparse.Namespace) -> list[Finding]:
+    request = merge_gate.GateRequest(_verify_request(arguments), merge=arguments.merge)
+    return merge_gate.check(request, GhCli(arguments.repository), arguments.repository)
 
 
 def _add_ci(commands: Subcommands) -> None:
@@ -148,10 +158,7 @@ def _add_ci(commands: Subcommands) -> None:
     parser.set_defaults(handler=_ci)
 
 
-def _add_attest_verify(commands: Subcommands) -> None:
-    parser = commands.add_parser(
-        "attest-verify", help="PRC-06: the PR's attestation is valid for it as it is now"
-    )
+def _add_verify_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--pr", type=int, required=True, help="pull request number")
     parser.add_argument(
         "--allowed-signers",
@@ -167,7 +174,23 @@ def _add_attest_verify(commands: Subcommands) -> None:
         "--container-digest", default="", help="the pinned dev container digest; default none"
     )
     parser.add_argument("--repository", type=Path, default=Path())
+
+
+def _add_attest_verify(commands: Subcommands) -> None:
+    parser = commands.add_parser(
+        "attest-verify", help="PRC-06: the PR's attestation is valid for it as it is now"
+    )
+    _add_verify_arguments(parser)
     parser.set_defaults(handler=_attest_verify)
+
+
+def _add_merge_gate(commands: Subcommands) -> None:
+    parser = commands.add_parser(
+        "merge-gate", help="PRC-04: the PR meets every check of the merge rule"
+    )
+    _add_verify_arguments(parser)
+    parser.add_argument("--merge", action="store_true", help="merge when every check passes")
+    parser.set_defaults(handler=_merge_gate)
 
 
 def _add_attribution(commands: Subcommands) -> None:
@@ -219,6 +242,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_document_checks(commands)
     _add_ci(commands)
     _add_attest_verify(commands)
+    _add_merge_gate(commands)
     return parser
 
 

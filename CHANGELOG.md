@@ -2,6 +2,11 @@
 
 > Every change to a check, its rule or its behaviour, newest first. Versioning: [README](README.md#versioning).
 
+## 0.4.0 (2026-11-14)
+
+- New `merge-gate --pr N --tier T [--merge]` (PRC-04): the merge agent's checks of guidelines `process/source-control-and-release.md` §2.3. It fails unless a login in the allowed signers file other than the PR author approved the current head as its newest review, a code owner (users, or teams resolved through `gh api`) of every changed path approved, `attest-verify` passes, the newest verification report naming the head records a pass, the PR is mergeable and the attestation's base is the current base, and the brief's "Commit authority" row says "merge agent merges". Signers, `CODEOWNERS` and the brief are read from the base commit. `--merge` merges with `gh pr merge --match-head-commit` only when every check passes, naming the approvers and the attestation in the merge commit body.
+- `attest.verification` returns the attestation `attest-verify` judged along with its findings, so `merge-gate` reuses it.
+
 ## 0.3.0 (2026-11-14)
 
 - New `ci --attest --pr N` (PRC-06): signs a passing `ci --merge` run with the human's SSH key, bound to the merge tree, tools version and container digest, posts it as a PR comment and sets the `process` commit status of the head. The head ref, PR text and `test-change-approved` label are read from the PR, never from flags; the payload records them, the PR text as a SHA-256, with docs root, brief dir, the run's date and each SKIP's reason.
