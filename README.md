@@ -2,7 +2,7 @@
 
 Process checks for AI-agent-driven development: each one enforces a rule of the software-development-guidelines enforcement map, so the rule fails CI instead of relying on goodwill.
 
-**Version:** 0.5.0 (2026-11-14). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
+**Version:** 0.5.1 (2026-12-23). Changes: [CHANGELOG.md](CHANGELOG.md). Code follows [vtpl1/coding-guidelines](https://github.com/vtpl1/coding-guidelines) v0.3.0.
 
 ## Checks
 
@@ -22,27 +22,27 @@ Exit codes: `0` clean, `1` a check failed, `2` a check could not run. Python 3.1
 
 ## Use in a repository
 
-**In CI (recommended):** call the reusable workflow, pinned to a tag.
+**In hosted CI (optional):** where GitHub Actions is available, call the reusable workflow, pinned to a tag.
 
 ```yaml
 # .github/workflows/process.yml
 on: pull_request
 jobs:
   process:
-    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.2.0
+    uses: vtpl1/dev-process-tools/.github/workflows/process-checks.yml@v0.5.1
     with:
       tier: full          # or lite
-      tools-ref: v0.2.0   # same tag as in uses:
+      tools-ref: v0.5.1   # same tag as in uses:
     secrets:
       tools-token: ${{ secrets.DEV_PROCESS_TOOLS_TOKEN }}
 ```
 
-Because this repository is private: in its Settings → Actions → General → Access, allow repositories owned by `vtpl1`; and give callers a `DEV_PROCESS_TOOLS_TOKEN` secret with read access to it. The `brief-paths` step finds `docs/briefs/<task-id>.md` from a branch named `<prefix>/<task-id>-<slug>`; set `brief-dir` if briefs live elsewhere. The label `test-change-approved` (applied by a human) skips the test-weakening step.
+The workflow requires the `tools-token` secret even though this repository is public: give callers a `DEV_PROCESS_TOOLS_TOKEN` secret holding a token that can read it. The `brief-paths` step finds `docs/briefs/<task-id>.md` from a branch named `<prefix>/<task-id>-<slug>`; set `brief-dir` if briefs live elsewhere. The label `test-change-approved` (applied by a human) skips the test-weakening step.
 
 **Locally and as a git hook:**
 
 ```sh
-git clone --branch v0.2.0 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
+git clone --branch v0.5.1 https://github.com/vtpl1/dev-process-tools ../dev-process-tools
 export PYTHONPATH=../dev-process-tools/src
 python -m dev_process_tools attribution --range origin/main..HEAD
 # .git/hooks/commit-msg:
@@ -90,9 +90,9 @@ It reports one line per check, each under PRC-04, and fails unless all eight hol
 1. **Human approval.** For some login, the newest submitted review is `APPROVED` and was made on the current head commit; that login is a principal in the allowed signers file and is not the PR author. A login not in that file is not human and never counts.
 2. **Code owners.** For each changed path (a rename counts under both its old and its new path), the last matching rule of `CODEOWNERS` (`.github/`, the root or `docs/`) names an owner who approved under 1. A team owner `@org/team` is resolved through `gh api`; an e-mail owner cannot approve.
 3. **Attestation.** `attest-verify` passes with the same options.
-4. **Verifier.** No PR comment that names the head, by its full SHA or a prefix of 7 or more characters, has a verdict line other than a pass, whoever wrote it and however it is laid out (bold, heading, list item, table), even if a pass is newer; a quoted line (`>`) states no verdict. And a comment with a line that is exactly `**Verdict:** Pass` or `**Verdict:** Pass with minor findings` and names the full head SHA was posted by a login listed in `.github/verifiers` that is neither the PR author nor an approver counted under 1. `.github/verifiers` lists one login per line; `#` starts a comment. A missing file, or one that lists no login, fails this check.
+4. **Verifier.** No PR comment that names the head, by its full SHA or a prefix of 7 or more characters, has a verdict line other than a pass, whoever wrote it, even if a pass is newer. A verdict line is `Verdict`, with up to three words or cells before it and a note in brackets after it, then a colon, a table cell, the next line, or `is`, `was` or a dash before `Fail`; bold, headings and list items make no difference, and a quoted line (`>`) states no verdict. A pass is `Pass` or `Pass with minor findings`, alone or followed by a note in brackets or `, round <n>`. Verifiers should write exactly `**Verdict:** Fail`: other wording may be missed. And a comment with a line that is exactly `**Verdict:** Pass` or `**Verdict:** Pass with minor findings` outside a code block, and that names the full head SHA, was posted by a login listed in `.github/verifiers` that is neither the PR author nor an approver counted under 1. `.github/verifiers` lists one login per line; `#` starts a comment. A missing file, or one that lists no login, fails this check.
 5. **Up to date and mergeable.** GitHub reports the PR `MERGEABLE`, and the attestation's base is the current tip of the base branch.
-6. **Brief.** The brief `docs/briefs/<task-id>.md` (`--brief-dir`), found from the branch name, has a "Commit authority" row containing "merge agent merges". The template's unfilled row, with its ` / ` alternatives, grants nothing.
+6. **Brief.** The brief `docs/briefs/<task-id>.md` (`--brief-dir`), found from the branch name, has a "Commit authority" row in which one part, between commas or semicolons, is exactly "merge agent merges after human approval". The template's unfilled row, with its ` / ` alternatives, grants nothing.
 7. **Critical change.** The PR is critical when a brief table row whose label starts "Critical change" says anything but `no`, or a changed path matches a critical `CODEOWNERS` rule. A rule is critical when any line of the nearest comment block above it, with no blank line between, contains `CA-<number>`, so one such block covers the rules below it; a comment on a rule's own line covers that rule only:
 
    ```text

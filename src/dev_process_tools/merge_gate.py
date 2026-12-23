@@ -33,7 +33,7 @@ __all__ = [
 RULE = "PRC-04"
 CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 PASSING_VERDICTS = ("**Verdict:** Pass", "**Verdict:** Pass with minor findings")
-MERGE_AUTHORITY = "merge agent merges"
+MERGE_AUTHORITY = "merge agent merges after human approval"
 VERIFIERS_PATH = ".github/verifiers"
 _WILDCARDS = {"**/": "(?:.*/)?", "/**": "/.*", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 _MERGEABLE = "MERGEABLE"
@@ -41,10 +41,13 @@ _CRITICAL_AREA = re.compile(r"(?<![0-9A-Za-z])CA-[0-9]+(?![0-9])", re.IGNORECASE
 _SECOND_HUMAN = 2
 _SHORT_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{7,40}(?![0-9A-Za-z])")
 _MARKUP = re.compile(r"[*_`#\s]+")
-_LIST_NUMBER = re.compile(r"^[0-9]+[.)] ")
-_VERDICT_LINE = re.compile(r"(?:[^\W_]+ ){0,3}verdict\b(.*)", re.IGNORECASE)
-_VERDICT_VALUE = re.compile(r" ?: ?(.*)|\W+(fail.*)", re.IGNORECASE)
-_PASS_VALUE = re.compile(r"pass(?: with minor findings)?(?: \([^()]*\))?")
+_CELL = re.compile(r"\s*[|:]\s*")
+_LINE_START = re.compile(r"^\W*(?:[0-9]+[.)]\W+)?")
+_VERDICT_LINE = re.compile(r"(?:[^\W_]+ (?:: )?){0,3}verdict\b(?: \([^()]*\))?(.*)", re.IGNORECASE)
+_VERDICT_VALUE = re.compile(r"(?: :)+ (.*)|(?: is| was)?\W+(fail.*)", re.IGNORECASE)
+_PASS_VALUE = re.compile(r"pass(?: with minor findings)?(?: \([^()]*\)|, round [0-9]+)?")
+_NO_FAILURES = re.compile(r"\b(?:0|no) fail(?:ures?|ed)\b")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _NOT_CRITICAL = re.compile(r"no\b")
 _AUTHORITY_LABEL = "commit authority"
 _CRITICAL_LABEL = "critical change"
@@ -297,23 +300,51 @@ def _mentions(text: str, sha: str) -> bool:
 
 
 def _plain(line: str) -> str:
-    """Return a Markdown line without markup or list number; a table's `|` becomes `:`."""
-    text = _MARKUP.sub(" ", line.replace("|", ":")).strip(" :+-.")
-    return _LIST_NUMBER.sub("", text)
+    """Return a line without Markdown markup, list number or leading symbols.
+
+    A colon and a table's `|` both become ` : `, so a row reads like `label: value`.
+    """
+    text = " ".join(_CELL.sub(" : ", _MARKUP.sub(" ", line)).split())
+    return _LINE_START.sub("", text).strip(" :+-.")
 
 
 def _stated_verdict(line: str, following: list[str]) -> str | None:
     """Return the verdict a line states, case-folded, or None when it states none.
 
-    A line holding only "Verdict", such as a heading, takes the next line with content.
+    A line that starts with "Verdict" and gives no value, such as a heading, takes the
+    next line with content.
     """
-    match = _VERDICT_LINE.fullmatch(_plain(line))
+    text = _plain(line)
+    match = _VERDICT_LINE.fullmatch(text)
     if match is None:
         return None
-    if _plain(line).casefold() == "verdict":
-        return next((text for text in map(_plain, following) if text), "").casefold()
+    if not match.group(1):
+        if not text.casefold().startswith("verdict"):
+            return None
+        return next((value for value in map(_plain, following) if value), "").casefold()
     value = _VERDICT_VALUE.fullmatch(match.group(1))
-    return (value.group(1) or value.group(2) or "").casefold() if value else None
+    return _plain(value.group(1) or value.group(2) or "").casefold() if value else None
+
+
+def _is_pass(verdict: str) -> bool:
+    """Return True for a pass, with or without a round or a note that nothing failed."""
+    return "fail" not in _NO_FAILURES.sub("", verdict) and bool(_PASS_VALUE.fullmatch(verdict))
+
+
+def _outside_code(body: str) -> list[str]:
+    """Return the lines of a comment that are not in a fenced or indented code block."""
+    lines = []
+    fence = ""
+    for line in body.splitlines():
+        match = _FENCE.fullmatch(line)
+        if fence:
+            if match and match.group(1).startswith(fence) and not match.group(2).strip():
+                fence = ""
+        elif match:
+            fence = match.group(1)
+        elif not line.startswith(("    ", "\t")):
+            lines.append(line)
+    return lines
 
 
 def _blocking_verdicts(body: str) -> list[str]:
@@ -328,14 +359,17 @@ def _blocking_verdicts(body: str) -> list[str]:
         verdict = _stated_verdict(line, lines[index + 1 :])
         if verdict is None:
             continue
-        if "fail" in verdict or not _PASS_VALUE.fullmatch(verdict):
+        if not _is_pass(verdict):
             blocking.append(" ".join(line.split()))
     return blocking
 
 
 def _records_pass(body: str, head: str) -> bool:
-    """Return True if a report has an exact passing verdict line and names the full head."""
-    lines = (" ".join(line.split()) for line in body.splitlines())
+    """Return True if a report has an exact passing verdict line and names the full head.
+
+    A line in a code block is an example or a command's output, not the report's verdict.
+    """
+    lines = (" ".join(line.split()) for line in _outside_code(body))
     return any(line in PASSING_VERDICTS for line in lines) and _names(body, head)
 
 
@@ -412,8 +446,15 @@ def _rows(text: str) -> list[tuple[str, str]]:
         if "|" not in line:
             continue
         cells = [cell.strip(" \t*_`") for cell in line.strip().strip("|").split("|")]
-        rows.append((cells[0].casefold(), " | ".join(cells[1:])))
+        label = " ".join(_MARKUP.sub(" ", cells[0]).split())
+        rows.append((label.casefold(), " | ".join(cells[1:])))
     return rows
+
+
+def _grants_merge(authority: str) -> bool:
+    """Return True if one clause of the authority is exactly the template's merge phrase."""
+    clauses = re.split(r"[,;]", " ".join(authority.casefold().split()))
+    return any(clause.strip().removeprefix("the ") == MERGE_AUTHORITY for clause in clauses)
 
 
 def _brief(pr: _Pr, brief: _Brief) -> str:
@@ -427,7 +468,7 @@ def _brief(pr: _Pr, brief: _Brief) -> str:
     for authority in authorities:
         if " / " in authority:
             return f"brief {brief.path} leaves its commit authority unfilled: {authority!r}"
-        if MERGE_AUTHORITY not in authority.casefold():
+        if not _grants_merge(authority):
             return f"brief {brief.path} does not grant merge: its commit authority is {authority!r}"
     return ""
 
