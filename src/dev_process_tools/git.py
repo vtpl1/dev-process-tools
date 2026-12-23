@@ -22,6 +22,7 @@ __all__ = [
     "diff_status",
     "diff_text",
     "file_at",
+    "first_commit",
     "merge_tree",
     "merged_worktree",
     "resolve_commit",
@@ -96,8 +97,15 @@ def commit_messages(revision_range: str, cwd: Path) -> list[tuple[str, str]]:
 
 
 def diff_names(base: str, head: str, cwd: Path) -> list[str]:
-    """Return the paths changed between the merge base of `base` and `head`."""
-    return _run_git(["diff", "--name-only", f"{base}...{head}"], cwd).split()
+    """Return the paths changed between the merge base of `base` and `head`.
+
+    A rename lists both its old and its new path, and no path is quoted, so every name is
+    the path exactly as committed, whatever characters it holds. A submodule counts even
+    when `.gitmodules` tells git to ignore its changes.
+    """
+    options = ["-z", "--no-renames", "--ignore-submodules=none", "--name-only"]
+    output = _run_git(["diff", *options, f"{base}...{head}"], cwd)
+    return [path for path in output.split(_FIELD_SEPARATOR) if path]
 
 
 def diff_status(base: str, head: str, cwd: Path) -> list[tuple[str, str]]:
@@ -124,6 +132,18 @@ def file_at(commit: str, path: str, cwd: Path) -> str | None:
     if not _run_git(["ls-tree", "--name-only", commit, "--", path], cwd).strip():
         return None
     return _run_git(["show", f"{commit}:{path}"], cwd)
+
+
+def first_commit(commit: str, path: str, cwd: Path) -> str | None:
+    """Return the oldest commit reachable from `commit` that changed `path`, or None if none did.
+
+    Raises GitError in a shallow clone, where the oldest commit present is not the first one.
+    """
+    shallow = ["rev-parse", "--is-shallow-repository"]
+    if _run_git(shallow, cwd).strip() != "false":
+        raise GitError(shallow, "history is incomplete; run `git fetch --unshallow` first")
+    log = _run_git(["log", "--reverse", "--format=%H", commit, "--", path], cwd).split()
+    return log[0] if log else None
 
 
 def config_value(name: str, cwd: Path) -> str:

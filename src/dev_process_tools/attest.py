@@ -435,20 +435,40 @@ def verify(request: VerifyRequest, github: GitHub, repository: Path) -> list[Fin
     return verification(request, github, repository).findings
 
 
-def verification(request: VerifyRequest, github: GitHub, repository: Path) -> Verification:
-    """Run `verify` and also return the attestation it judged."""
+def verification(
+    request: VerifyRequest, github: GitHub, repository: Path, signer: str = ""
+) -> Verification:
+    """Run `verify` and also return the attestation it judged.
+
+    With `signer`, only that login's attestations count (logins compare case-insensitively),
+    so the result says whether that human's own run passes `attest-verify`.
+    """
     pull_request = github.pull_request(request.number)
     with tempfile.TemporaryDirectory(prefix="dev-process-tools-") as directory:
         allowed_signers = _allowed_signers_file(
             request, pull_request.base_sha, repository, Path(directory)
         )
-        return _verify(request, pull_request, allowed_signers, github, repository)
+        signed = _Signed(allowed_signers, signer)
+        return _verify(request, pull_request, signed, github, repository)
+
+
+@dataclass(frozen=True, slots=True)
+class _Signed:
+    """The allowed signers file, and the one signer whose attestations count ("" for any)."""
+
+    allowed_signers: Path
+    signer: str
+
+
+def _by_signer(attestation: Attestation, signer: str) -> bool:
+    named = attestation.payload.get("signer")
+    return not signer or (isinstance(named, str) and named.casefold() == signer.casefold())
 
 
 def _verify(
     request: VerifyRequest,
     pull_request: PullRequest,
-    allowed_signers: Path,
+    signed: _Signed,
     github: GitHub,
     repository: Path,
 ) -> Verification:
@@ -456,10 +476,16 @@ def _verify(
     found = [parse_comment(comment) for comment in github.comments(request.number)]
     attestations = [item for item in found if item is not None]
     head = pull_request.head_sha
-    for_head = [item for item in attestations if item.payload.get("head") == head]
-    counted = [item for item in for_head if _counts(item, allowed_signers)]
+    for_head = [
+        item
+        for item in attestations
+        if item.payload.get("head") == head and _by_signer(item, signed.signer)
+    ]
+    counted = [item for item in for_head if _counts(item, signed.allowed_signers)]
     if not counted:
         message = f"no attestation for head {head}"
+        if signed.signer:
+            message += f" by {signed.signer}"
         if for_head:
             message += (
                 f"; ignored {len(for_head)} comment(s) not posted by a listed signer"
