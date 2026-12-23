@@ -35,13 +35,19 @@ CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 PASSING_VERDICTS = ("**Verdict:** Pass", "**Verdict:** Pass with minor findings")
 MERGE_AUTHORITY = "merge agent merges"
 VERIFIERS_PATH = ".github/verifiers"
-_VERDICT = "**Verdict:**"
 _WILDCARDS = {"**/": "(?:.*/)?", "/**": "/.*", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 _MERGEABLE = "MERGEABLE"
 _AUTHORITY_ROW = re.compile(r"^\|\s*Commit authority\s*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE)
-_CRITICAL_ROW = re.compile(r"^\|\s*Critical change\s*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE)
+_CRITICAL_ROW = re.compile(
+    r"^\|[\s*_`]*Critical change\b[^|]*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE
+)
 _CRITICAL_AREA = re.compile(r"(?<![0-9A-Za-z])CA-[0-9]+(?![0-9])")
 _SECOND_HUMAN = 2
+_SHORT_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{7,40}(?![0-9A-Za-z])")
+_VERDICT_LINE = re.compile(
+    r"^[\s#*_`|+-]*verdict(?:[\s*_`]*[:|]|[\W_]+(?=fail))[\s*_`|:]*(.*)$", re.IGNORECASE
+)
+_NOT_BLOCKING = ("pass", "pass with minor findings")
 
 HUMAN_APPROVAL = "human approval"
 CODE_OWNERS = "code owners"
@@ -95,6 +101,7 @@ class _Context:
     pr: _Pr
     brief: _Brief
     codeowners: str | None
+    humans: set[str]
 
 
 def _key(login: str) -> str:
@@ -204,21 +211,35 @@ def code_owners(text: str, path: str) -> tuple[str, ...] | None:
 def critical_rules(text: str) -> list[tuple[str, str]]:
     """Return (pattern, area) for every CODEOWNERS rule in a critical area.
 
-    A rule is critical when the nearest comment line above it, with no blank line between,
-    names an area `CA-<number>`. Rules in one block under such a comment are all critical.
+    A rule is critical when the nearest block of comment lines above it, with no blank line
+    between, names an area `CA-<number>` on any of its lines, or when a comment on the rule's
+    own line names one. Rules under one such block are all critical; a comment on a rule's
+    own line covers that rule only.
     """
     rules = []
     area = ""
+    in_comment = False
     for line in text.splitlines():
         stripped = line.strip()
+        if stripped.startswith("#"):
+            above = area if in_comment else ""
+            area = above or _area(stripped)
+            in_comment = True
+            continue
+        in_comment = False
         if not stripped:
             area = ""
-        elif stripped.startswith("#"):
-            match = _CRITICAL_AREA.search(stripped)
-            area = match.group(0) if match else ""
-        elif area:
-            rules.append((stripped.split()[0], area))
+            continue
+        rule, _, comment = stripped.partition("#")
+        named = area or _area(f"#{comment}")
+        if named:
+            rules.append((rule.split()[0], named))
     return rules
+
+
+def _area(comment: str) -> str:
+    match = _CRITICAL_AREA.search(comment)
+    return match.group(0) if match else ""
 
 
 class _Owners:
@@ -270,10 +291,32 @@ def _names(text: str, sha: str) -> bool:
     return re.search(rf"(?<![0-9a-fA-F]){re.escape(sha)}(?![0-9a-fA-F])", text) is not None
 
 
-def _verdicts(body: str) -> list[str]:
-    """Return every verdict line of a comment, each run of whitespace made one space."""
-    lines = (line.strip() for line in body.splitlines())
-    return [" ".join(line.split()) for line in lines if line.startswith(_VERDICT)]
+def _mentions(text: str, sha: str) -> bool:
+    """Return True if `text` names `sha` in full or by a prefix of 7 or more, in any case."""
+    return any(sha.startswith(token.casefold()) for token in _SHORT_SHA.findall(text))
+
+
+def _blocking_verdicts(body: str) -> list[str]:
+    """Return every line that states a verdict other than a pass, however it is laid out.
+
+    Bold, headings, list items and table cells all count, so a fail is never missed for its
+    form. Counting a pass is strict instead: see `_records_pass`.
+    """
+    blocking = []
+    for line in body.splitlines():
+        match = _VERDICT_LINE.match(line)
+        if match is None:
+            continue
+        value = " ".join(match.group(1).split()).strip(" *_`|.").casefold()
+        if value not in _NOT_BLOCKING:
+            blocking.append(" ".join(line.split()))
+    return blocking
+
+
+def _records_pass(body: str, head: str) -> bool:
+    """Return True if a report starts with an exact passing verdict and names the full head."""
+    first = next(iter(body.lstrip().splitlines()), "")
+    return " ".join(first.split()) in PASSING_VERDICTS and _names(body, head)
 
 
 def _verifiers(pr: _Pr) -> set[str]:
@@ -296,12 +339,11 @@ def _pass_ignored(comment: Comment, pr: _Pr, verifiers: set[str], approved: set[
 def _verifier(pr: _Pr, verifiers: set[str], approvers: list[str]) -> str:
     """A listed verifier recorded a pass naming the head, and no one recorded a non-pass."""
     head = pr.pull_request.head_sha
-    reports = [c for c in pr.comments if _names(c.body, head) and _verdicts(c.body)]
     failing = [
         (comment, verdict)
-        for comment in reports
-        for verdict in _verdicts(comment.body)
-        if verdict not in PASSING_VERDICTS
+        for comment in pr.comments
+        if _mentions(comment.body, head)
+        for verdict in _blocking_verdicts(comment.body)
     ]
     if failing:
         comment, verdict = failing[-1]
@@ -311,8 +353,8 @@ def _verifier(pr: _Pr, verifiers: set[str], approvers: list[str]) -> str:
         return f"{VERIFIERS_PATH} is missing or lists no login in base commit {base}"
     approved = {_key(login) for login in approvers}
     ignored = []
-    for comment in reports:
-        if not comment.body.lstrip().startswith(_VERDICT):
+    for comment in pr.comments:
+        if not _records_pass(comment.body, head):
             continue
         reason = _pass_ignored(comment, pr, verifiers, approved)
         if not reason:
@@ -381,8 +423,23 @@ def _brief_author(context: _Context) -> str:
     return context.github.commit_author(commit) if commit else ""
 
 
+def _attestation_problems(context: _Context) -> dict[str, str]:
+    """Return, for each allowed signer, why their own attestation fails, or "" if it passes."""
+    problems = {}
+    for login in sorted(context.humans):
+        verification = attest.verification(
+            context.request.verify, context.github, context.pr.repository, login
+        )
+        problems[login] = _attestation(verification)
+    return problems
+
+
 def _second_human(approvers: list[str], context: _Context) -> str:
-    """Return why no second human, other than the brief's author, approved and attested."""
+    """Return why two humans' own runs, one by a second approver, do not back the change.
+
+    The second approver is not the brief's author. Their run comes in addition to the run
+    of the human who owns the change, so one attestation is never enough.
+    """
     if len(approvers) < _SECOND_HUMAN:
         counted = ", ".join(approvers) or "none"
         return f"needs a second human's approval of the head; counted approvers: {counted}"
@@ -391,24 +448,22 @@ def _second_human(approvers: list[str], context: _Context) -> str:
     author = _brief_author(context)
     if not author:
         return f"GitHub links no login to the first commit of {context.brief.path}"
-    problems = []
-    for login in approvers:
-        if _key(login) == _key(author):
-            continue
-        request = context.request.verify
-        verification = attest.verification(request, context.github, context.pr.repository, login)
-        problem = _attestation(verification)
-        if not problem:
-            return ""
-        problems.append(f"{login}: {problem}")
-    return (
-        f"no approver other than the brief's author {author} has an own attestation"
-        f" that passes attest-verify ({'; '.join(problems)})"
-    )
+    problems = _attestation_problems(context)
+    others = [login for login in approvers if _key(login) != _key(author)]
+    if all(problems[_key(login)] for login in others):
+        reasons = "; ".join(f"{login}: {problems[_key(login)]}" for login in others)
+        return (
+            f"no approver other than the brief's author {author} has an own attestation"
+            f" that passes attest-verify ({reasons})"
+        )
+    attested = [login for login, problem in problems.items() if not problem]
+    if len(attested) < _SECOND_HUMAN:
+        return f"needs own attestations by two humans; only {attested[0]} attested the head"
+    return ""
 
 
 def _critical(approvers: list[str], context: _Context) -> str:
-    """A critical change also needs a second human, not the brief's author, who attested."""
+    """A critical change also needs a second human's approval and own run."""
     reasons = _critical_reasons(context)
     if not reasons:
         return ""
@@ -483,9 +538,10 @@ def check(request: GateRequest, github: MergeGitHub, repository: Path) -> list[F
     number = request.verify.number
     pr = _read(number, github, repository)
     verification = attest.verification(request.verify, github, repository)
-    approvers, ignored = _approvers(pr, _humans(pr, request.verify.allowed_signers))
+    humans = _humans(pr, request.verify.allowed_signers)
+    approvers, ignored = _approvers(pr, humans)
     brief = _read_brief(pr, request.verify.brief_dir)
-    context = _Context(request, github, pr, brief, _codeowners(pr))
+    context = _Context(request, github, pr, brief, _codeowners(pr), humans)
     location = f"PR #{number}"
     findings = _findings(
         location,

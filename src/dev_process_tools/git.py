@@ -133,7 +133,13 @@ def file_at(commit: str, path: str, cwd: Path) -> str | None:
 
 
 def first_commit(commit: str, path: str, cwd: Path) -> str | None:
-    """Return the oldest commit reachable from `commit` that changed `path`, or None if none did."""
+    """Return the oldest commit reachable from `commit` that changed `path`, or None if none did.
+
+    Raises GitError in a shallow clone, where the oldest commit present is not the first one.
+    """
+    shallow = ["rev-parse", "--is-shallow-repository"]
+    if _run_git(shallow, cwd).strip() != "false":
+        raise GitError(shallow, "history is incomplete; run `git fetch --unshallow` first")
     log = _run_git(["log", "--reverse", "--format=%H", commit, "--", path], cwd).split()
     return log[0] if log else None
 

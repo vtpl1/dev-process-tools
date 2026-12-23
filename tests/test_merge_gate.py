@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import tempfile
 import unittest
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -10,7 +11,7 @@ from unittest import mock
 from dev_process_tools import attest, ci, merge_gate, size
 from dev_process_tools.__main__ import main
 from dev_process_tools.findings import Finding, Level
-from dev_process_tools.git import resolve_commit
+from dev_process_tools.git import GitError, first_commit, resolve_commit
 from dev_process_tools.github import GhCli, MergeState, PullRequest, Review
 from tests.git_fixture import GitFixture
 from tests.test_attest import ALLOWED_SIGNERS, NOW, PR_TEXT, SIGNER, TODAY, FakeGitHub, Keys
@@ -405,7 +406,37 @@ class CriticalChangeTest(unittest.TestCase):
             findings = _gate(repository, github)
         self.assertEqual(_failures(findings), [])
 
-    def test_critical_rules_follow_the_nearest_comment_line(self) -> None:
+    def test_template_and_bold_row_labels_are_critical(self) -> None:
+        template = (
+            "| Critical change ([critical areas](../../process/review-and-verification.md) §2.1)"
+            " | yes (CA-10) |\n"
+        )
+        linked = {"process/review-and-verification.md": "# Review\n\n### 2.1 Critical areas\n"}
+        for row in (template, "| **Critical change** | **yes** |\n"):
+            with self.subTest(row=row):
+                setup = Setup(brief=MERGE_BRIEF + row, base_files=linked)
+                failure = self._critical_failure(setup, lambda github: None)
+                self.assertIn("marks it critical", failure)
+
+    def test_only_the_second_human_attested_fails(self) -> None:
+        def prepare(github: FakeMergeGitHub) -> None:
+            github.approve(SECOND)  # alice, not the brief's author, made the only attestation
+
+        failure = self._critical_failure(Setup(brief=CRITICAL_BRIEF), prepare)
+        self.assertIn(f"own attestations by two humans; only {SIGNER} attested", failure)
+
+    def test_shallow_clone_cannot_name_the_brief_author(self) -> None:
+        with GitFixture() as origin, tempfile.TemporaryDirectory() as directory:
+            origin.write("docs/briefs/T-002.md", "one\n")
+            origin.commit("Brief")
+            origin.write("README.md", "two\n")
+            origin.commit("Later")
+            clone = Path(directory) / "clone"
+            origin.git("clone", "-q", "--depth", "1", origin.root.as_uri(), str(clone))
+            with self.assertRaisesRegex(GitError, "history is incomplete"):
+                first_commit("HEAD", "docs/briefs/T-002.md", clone)
+
+    def test_critical_rules_follow_the_comment_block_and_the_own_line(self) -> None:
         text = (
             "* @alice\n"
             "# CA-2 signing\n"
@@ -416,6 +447,10 @@ class CriticalChangeTest(unittest.TestCase):
             "# CA-10\n"
             "# plain note\n"
             "/noted/ @bob\n"
+            "# plain block\n"
+            "/plain/ @bob\n"
+            "/own/ @bob # CA-4 billing\n"
+            "/next/ @bob\n"
             "# area CA-11, public API\n"
             "/api/ @carol\n"
             "# NOCA-3 is not an area\n"
@@ -423,7 +458,13 @@ class CriticalChangeTest(unittest.TestCase):
         )
         self.assertEqual(
             merge_gate.critical_rules(text),
-            [("/keys/", "CA-2"), ("/sign/", "CA-2"), ("/api/", "CA-11")],
+            [
+                ("/keys/", "CA-2"),
+                ("/sign/", "CA-2"),
+                ("/noted/", "CA-10"),
+                ("/own/", "CA-4"),
+                ("/api/", "CA-11"),
+            ],
         )
 
 
@@ -502,6 +543,34 @@ class VerifierIdentityTest(unittest.TestCase):
             Setup(), lambda github: self._report(github, "mallory", "Fail")
         )
         self.assertIn("mallory recorded '**Verdict:** Fail'", _failures(findings)[0])
+
+    def test_fail_in_any_layout_or_short_sha_blocks(self) -> None:
+        layouts = {
+            "short SHA": lambda head: f"**Verdict:** Fail\n\nHead: {head[:7]}\n",
+            "upper-case SHA": lambda head: f"**Verdict:** Fail\n\nHead: {head.upper()}\n",
+            "colon outside bold": lambda head: f"**Verdict**: Fail\n\nHead: {head}\n",
+            "table cell": lambda head: f"| Head | {head} |\n| Verdict | **Fail** |\n",
+            "heading": lambda head: f"## Verdict: FAIL\n\n{head}\n",
+            "no colon": lambda head: f"Verdict - fail\n\n{head}\n",
+        }
+        for name, layout in layouts.items():
+            with self.subTest(layout=name):
+
+                def post(github: FakeMergeGitHub, layout: Callable[[str], str] = layout) -> None:
+                    github.post_as("mallory", layout(github.pr.head_sha))
+
+                findings, _ = self._gate_with(Setup(), post)
+                self.assertIn("mallory recorded", _failures(findings)[0])
+
+    def test_loosely_written_pass_neither_blocks_nor_counts(self) -> None:
+        def post(github: FakeMergeGitHub) -> None:
+            github.posted = [c for c in github.posted if c.author != VERIFIER]
+            head = github.pr.head_sha
+            github.post_as(VERIFIER, f"**Verdict**: Pass\n\nHead: {head}\n")
+            github.post_as(VERIFIER, f"**Verdict:** Pass\n\nHead: {head[:12]}\n")
+
+        findings, _ = self._gate_with(Setup(), post)
+        self.assertIn("no listed verifier recorded a pass", _failures(findings)[0])
 
     def test_pass_from_an_unlisted_login_does_not_count(self) -> None:
         def post(github: FakeMergeGitHub) -> None:
