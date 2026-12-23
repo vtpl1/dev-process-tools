@@ -2,13 +2,23 @@
 
 > Every change to a check, its rule or its behaviour, newest first. Versioning: [README](README.md#versioning).
 
+## 0.5.1 (2026-12-23)
+
+Fixes to `merge-gate` (PRC-04), closing the low findings of the 0.5.0 verification (PR #11).
+
+- A fail also blocks as `**Verdict (round 2):** Fail`, `Verdict is Fail`, in a later table cell and after a symbol.
+- A pass in a code block does not count. `Pass (0 failures)` and `Pass, round 2` no longer block.
+- Extra spaces or bold inside a brief's row label no longer hide it.
+- The brief grants merge only with the template's phrase "merge agent merges after human approval", unaltered.
+- README: the exact verdict forms, the current tag in the examples, and hosted CI described as optional.
+
 ## 0.5.0 (2026-11-14)
 
 Stricter `merge-gate` (PRC-04), closing the six findings of the T-002 verification (PR #8). It now has eight checks.
 
 - Verifier: a pass counts only from a login listed in `.github/verifiers` of the base commit (one per line, `#` starts a comment) that is neither the PR author nor a counted approver. Any verdict line other than a pass in a comment naming the head blocks, whoever posted it and even under a newer pass. A missing or empty `.github/verifiers` fails the check.
 - Changed paths are read with `git diff -z --no-renames --name-only` and split on NUL, so a rename counts under both its paths and a non-ASCII path is matched as committed. This is the shared helper, so `brief-paths` (PRC-03) now also reports the old path of a rename.
-- New check "critical change": a PR whose brief's "Critical change" row starts with `yes`, or that changes a path under a `CODEOWNERS` rule that a comment marks `CA-<number>`, needs two counted approvers, one of them not the brief's author (the login GitHub links to the brief's first commit on the base) with an own attestation of the head that passes `attest-verify`, and passing attestations by two different signers.
+- New check "critical change": a PR whose brief's "Critical change" row says anything but `no`, or that changes a path under a `CODEOWNERS` rule that a comment marks `CA-<number>`, needs two counted approvers, one of them not the brief's author (the login GitHub links to the brief's first commit on the base) with an own attestation of the head that passes `attest-verify`, and passing attestations by two different signers.
 - From the first verification of this release (PR #11): the "Critical change" label is matched by its start, so the guidelines' template row counts; `CA-<number>` is read from the whole comment block above a rule and from the rule's own line; a verdict other than a pass blocks in any layout and with a shortened or upper-case head SHA; finding the brief's author fails in a shallow clone.
 - From the second verification: a submodule change counts even when `.gitmodules` ignores it; the PR author is read from the same API as comments, so an App cannot verify its own PR; any "Critical change" row that does not say `no` makes the PR critical; the unfilled "Commit authority" row grants nothing; the PR, reviews and comments are re-read just before merging; a report in the guidelines' template layout counts. Comments are read without `gh api --slurp`, which gh 2.46 lacks.
 - New check "base branch": the PR's base must be the repository's default branch.

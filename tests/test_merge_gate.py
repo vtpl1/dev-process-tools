@@ -426,6 +426,8 @@ class CriticalChangeTest(unittest.TestCase):
             "| Critical change reviewer | no one |\n| Critical change | yes |\n",
             "| Critical change | no |\n| Critical change | yes |\n",
             "| Critical change | CA-10 |\n",
+            "| Critical  change | yes |\n",
+            "| Critical **change** | yes |\n",
             "| Critical change | yes (CA-…) / no |\n",
         )
         for row in rows:
@@ -575,6 +577,11 @@ class VerifierIdentityTest(unittest.TestCase):
             "heading, value below": lambda head: f"## Verdict\n\nFail\n\n{head}\n",
             "table column": lambda head: f"| Verdict |\n|---|\n| Fail |\n\n{head}\n",
             "named verdict": lambda head: f"**Final verdict:** Fail\n\n{head}\n",
+            "round in the label": lambda head: f"**Verdict (round 2):** Fail\n\n{head}\n",
+            "sentence": lambda head: f"Verdict is Fail\n\n{head}\n",
+            "numbered table row": lambda head: f"| 1 | Verdict | Fail |\n\n{head}\n",
+            "symbol first": lambda head: f"\u274c Verdict: Fail\n\n{head}\n",
+            "real failures": lambda head: f"**Verdict:** Pass (10 failures)\n\n{head}\n",
             "unfilled": lambda head: f"**Verdict:** Pass / Fail\n\n{head}\n",
             "hedged": lambda head: f"**Verdict:** Pass (two checks fail)\n\n{head}\n",
         }
@@ -597,9 +604,28 @@ class VerifierIdentityTest(unittest.TestCase):
             )
             github.post_as(VERIFIER, report)
             github.post_as(AUTHOR, f"Fixed in {head}:\n\n> **Verdict:** Fail\n")
-            github.post_as(AUTHOR, f"**Verdict:** Pass (round 2)\n\n{head}\n")
+            for verdict in ("Pass (round 2)", "Pass (0 failures)", "Pass, round 2"):
+                github.post_as(AUTHOR, f"**Verdict:** {verdict}\n\n{head}\n")
             findings = _gate(repository, github)
         self.assertEqual(_failures(findings), [])
+
+    def test_pass_in_a_code_block_does_not_count(self) -> None:
+        blocks = (
+            "```\n**Verdict:** Pass\n```\n",
+            "~~~~text\n~~~\n**Verdict:** Pass\n~~~~\n",
+            "```\n**Verdict:** Pass\n",
+            "    **Verdict:** Pass\n",
+        )
+        for block in blocks:
+            with self.subTest(block=block):
+
+                def post(github: FakeMergeGitHub, block: str = block) -> None:
+                    github.posted = [c for c in github.posted if c.author != VERIFIER]
+                    head = github.pr.head_sha
+                    github.post_as(VERIFIER, f"Not verified {head} yet, will post:\n\n{block}")
+
+                findings, _ = self._gate_with(Setup(), post)
+                self.assertIn("no listed verifier recorded a pass", _failures(findings)[0])
 
     def test_loosely_written_pass_neither_blocks_nor_counts(self) -> None:
         def post(github: FakeMergeGitHub) -> None:
@@ -685,6 +711,28 @@ class UpToDateTest(unittest.TestCase):
 
 
 class BriefTest(unittest.TestCase):
+    def test_only_the_template_phrase_grants_merge(self) -> None:
+        phrase = "merge agent merges after human approval"
+        refused = (
+            f"no {phrase}",
+            f"open PR, never {phrase}",
+            f"{phrase} (not yet)",
+            "open PR, merge agent merges",
+        )
+        for authority in refused:
+            with self.subTest(refused=authority), GitFixture() as repository, Keys() as keys:
+                row = f"commit and open PR; {phrase}"
+                brief = MERGE_BRIEF.replace(row, authority)
+                github = _ready(repository, keys, Setup(brief=brief))
+                findings = _gate(repository, github, merge=True)
+                self.assertEqual(github.merged, [])
+                self.assertIn("does not grant merge", _failures(findings)[0])
+        for authority in (f"open PR, {phrase}", f"commit; the {phrase.upper()}"):
+            with self.subTest(granted=authority), GitFixture() as repository, Keys() as keys:
+                brief = MERGE_BRIEF.replace(f"commit and open PR; {phrase}", authority)
+                github = _ready(repository, keys, Setup(brief=brief))
+                self.assertEqual(_failures(_gate(repository, github)), [])
+
     def test_unfilled_template_authority_does_not_grant_merge(self) -> None:
         row = "none / commit to branch / open PR, merge agent merges after human approval"
         with GitFixture() as repository, Keys() as keys:
