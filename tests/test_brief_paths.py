@@ -72,6 +72,18 @@ class CheckTest(unittest.TestCase):
 
 
 class DiffNamesTest(unittest.TestCase):
+    def test_submodule_that_gitmodules_ignores_is_listed(self) -> None:
+        with GitFixture() as repository:
+            modules = '[submodule "sub"]\n\tpath = vendor/sub\n\turl = ./sub\n\tignore = all\n'
+            repository.write(".gitmodules", modules)
+            repository.commit("Initial")
+            for commit in ("1" * 40, "2" * 40):
+                entry = f"160000,{commit},vendor/sub"
+                repository.git("update-index", "--add", "--cacheinfo", entry)
+                repository.git("commit", "-q", "-m", commit[:1])
+            names = diff_names("HEAD~1", "HEAD", repository.root)
+        self.assertEqual(names, ["vendor/sub"])
+
     def test_lists_both_paths_of_a_rename_and_unquoted_names(self) -> None:
         with GitFixture() as repository:
             repository.write("a/old name.md", "# Old\n")

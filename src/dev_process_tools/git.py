@@ -100,9 +100,11 @@ def diff_names(base: str, head: str, cwd: Path) -> list[str]:
     """Return the paths changed between the merge base of `base` and `head`.
 
     A rename lists both its old and its new path, and no path is quoted, so every name is
-    the path exactly as committed, whatever characters it holds.
+    the path exactly as committed, whatever characters it holds. A submodule counts even
+    when `.gitmodules` tells git to ignore its changes.
     """
-    output = _run_git(["diff", "-z", "--no-renames", "--name-only", f"{base}...{head}"], cwd)
+    options = ["-z", "--no-renames", "--ignore-submodules=none", "--name-only"]
+    output = _run_git(["diff", *options, f"{base}...{head}"], cwd)
     return [path for path in output.split(_FIELD_SEPARATOR) if path]
 
 

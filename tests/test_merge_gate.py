@@ -364,6 +364,11 @@ class CriticalChangeTest(unittest.TestCase):
         self.assertIn("docs/guide.md is under CA-10 rule /docs/", failure)
         self.assertIn("needs a second human's approval", failure)
 
+    def test_byte_order_mark_does_not_hide_a_critical_area(self) -> None:
+        setup = Setup(codeowners="\ufeff# CA-10\n* @alice\n")
+        failure = self._critical_failure(setup, lambda github: None)
+        self.assertIn("is under CA-10 rule *", failure)
+
     def test_second_approver_without_an_own_attestation_fails(self) -> None:
         def prepare(github: FakeMergeGitHub) -> None:
             github.approve(SECOND)
@@ -406,13 +411,24 @@ class CriticalChangeTest(unittest.TestCase):
             findings = _gate(repository, github)
         self.assertEqual(_failures(findings), [])
 
-    def test_template_and_bold_row_labels_are_critical(self) -> None:
+    def test_any_critical_row_not_saying_no_is_critical(self) -> None:
         template = (
             "| Critical change ([critical areas](../../process/review-and-verification.md) §2.1)"
             " | yes (CA-10) |\n"
         )
         linked = {"process/review-and-verification.md": "# Review\n\n### 2.1 Critical areas\n"}
-        for row in (template, "| **Critical change** | **yes** |\n"):
+        rows = (
+            template,
+            "| **Critical change** | **yes** |\n",
+            "  | Critical change | yes |\n",
+            "| Critical change | yes\n",
+            "Critical change | yes\n",
+            "| Critical change reviewer | no one |\n| Critical change | yes |\n",
+            "| Critical change | no |\n| Critical change | yes |\n",
+            "| Critical change | CA-10 |\n",
+            "| Critical change | yes (CA-…) / no |\n",
+        )
+        for row in rows:
             with self.subTest(row=row):
                 setup = Setup(brief=MERGE_BRIEF + row, base_files=linked)
                 failure = self._critical_failure(setup, lambda github: None)
@@ -453,6 +469,8 @@ class CriticalChangeTest(unittest.TestCase):
             "/next/ @bob\n"
             "# area CA-11, public API\n"
             "/api/ @carol\n"
+            "# ca-7 updater\n"
+            "/upd/ @c\n"
             "# NOCA-3 is not an area\n"
             "/x/ @d\n"
         )
@@ -464,6 +482,7 @@ class CriticalChangeTest(unittest.TestCase):
                 ("/noted/", "CA-10"),
                 ("/own/", "CA-4"),
                 ("/api/", "CA-11"),
+                ("/upd/", "CA-7"),
             ],
         )
 
@@ -552,6 +571,12 @@ class VerifierIdentityTest(unittest.TestCase):
             "table cell": lambda head: f"| Head | {head} |\n| Verdict | **Fail** |\n",
             "heading": lambda head: f"## Verdict: FAIL\n\n{head}\n",
             "no colon": lambda head: f"Verdict - fail\n\n{head}\n",
+            "numbered list": lambda head: f"1. Verdict: Fail\n2. Head {head}\n",
+            "heading, value below": lambda head: f"## Verdict\n\nFail\n\n{head}\n",
+            "table column": lambda head: f"| Verdict |\n|---|\n| Fail |\n\n{head}\n",
+            "named verdict": lambda head: f"**Final verdict:** Fail\n\n{head}\n",
+            "unfilled": lambda head: f"**Verdict:** Pass / Fail\n\n{head}\n",
+            "hedged": lambda head: f"**Verdict:** Pass (two checks fail)\n\n{head}\n",
         }
         for name, layout in layouts.items():
             with self.subTest(layout=name):
@@ -561,6 +586,20 @@ class VerifierIdentityTest(unittest.TestCase):
 
                 findings, _ = self._gate_with(Setup(), post)
                 self.assertIn("mallory recorded", _failures(findings)[0])
+
+    def test_report_from_the_template_counts_and_a_quoted_fail_does_not_block(self) -> None:
+        with GitFixture() as repository, Keys() as keys:
+            github = _ready(repository, keys)
+            github.posted = [c for c in github.posted if c.author != VERIFIER]
+            head = github.pr.head_sha
+            report = (
+                f"# Verification report: T-002, PR #7\n\n**Verdict:** Pass\n\n| Head | {head} |\n"
+            )
+            github.post_as(VERIFIER, report)
+            github.post_as(AUTHOR, f"Fixed in {head}:\n\n> **Verdict:** Fail\n")
+            github.post_as(AUTHOR, f"**Verdict:** Pass (round 2)\n\n{head}\n")
+            findings = _gate(repository, github)
+        self.assertEqual(_failures(findings), [])
 
     def test_loosely_written_pass_neither_blocks_nor_counts(self) -> None:
         def post(github: FakeMergeGitHub) -> None:
@@ -646,6 +685,15 @@ class UpToDateTest(unittest.TestCase):
 
 
 class BriefTest(unittest.TestCase):
+    def test_unfilled_template_authority_does_not_grant_merge(self) -> None:
+        row = "none / commit to branch / open PR, merge agent merges after human approval"
+        with GitFixture() as repository, Keys() as keys:
+            brief = f"| Allowed paths | `docs/` |\n| Commit authority | {row} |\n"
+            github = _ready(repository, keys, Setup(brief=brief))
+            findings = _gate(repository, github, merge=True)
+        self.assertEqual(github.merged, [])
+        self.assertIn("leaves its commit authority unfilled", _failures(findings)[0])
+
     def test_missing_brief_fails(self) -> None:
         with GitFixture() as repository, Keys() as keys:
             github = _ready(repository, keys, Setup(branch="impl/T-099-gate"))
@@ -730,6 +778,44 @@ class MergeGateCliTest(unittest.TestCase):
         self.assertEqual(len(github.merged), 1)
 
 
+class ChangedAfterTheChecksTest(unittest.TestCase):
+    """What the checks judged must still hold when the merge call is made."""
+
+    def test_a_pr_that_changes_after_the_checks_is_not_merged(self) -> None:
+        def retarget(github: FakeMergeGitHub) -> None:
+            github.pr = replace(github.pr, base_ref="release")
+
+        def dismiss(github: FakeMergeGitHub) -> None:
+            github.submitted[0] = replace(github.submitted[0], state="DISMISSED")
+
+        changes: dict[str, Callable[[FakeMergeGitHub], None]] = {
+            "pull request": retarget,
+            "reviews": dismiss,
+            "comments": lambda github: github.verifier_report("Fail"),
+        }
+        for name, change in changes.items():
+            with self.subTest(changed=name), GitFixture() as repository, Keys() as keys:
+                github = _ready(repository, keys)
+                read = github.default_branch
+                reads: list[str] = []
+
+                def default_branch(
+                    github: FakeMergeGitHub = github,
+                    change: Callable[[FakeMergeGitHub], None] = change,
+                    read: Callable[[], str] = read,
+                    reads: list[str] = reads,
+                ) -> str:
+                    reads.append("read")
+                    if len(reads) == 1:  # the last thing the first read asks for
+                        change(github)
+                    return read()
+
+                with mock.patch.object(github, "default_branch", default_branch):
+                    findings = _gate(repository, github, merge=True)
+                self.assertEqual(github.merged, [])
+                self.assertIn(f"changed after the checks ({name})", _failures(findings)[0])
+
+
 class GhCliTest(unittest.TestCase):
     def test_merge_runs_gh_pr_merge_pinned_to_the_head(self) -> None:
         with mock.patch("dev_process_tools.github.run_program", return_value="") as run:
@@ -744,14 +830,28 @@ class GhCliTest(unittest.TestCase):
             {"user": {"login": "alice"}, "state": "APPROVED", "commit_id": "abc"},
             {"user": None, "state": "APPROVED", "commit_id": "abc"},
         ]
-        answers = {"repo": "org/repo", "api": json.dumps([page])}
+        second = [{"user": {"login": "bob"}, "state": "COMMENTED", "commit_id": "def"}]
+        answers = {"repo": "org/repo", "api": json.dumps(page) + json.dumps(second)}
 
         def gh(program: str, arguments: list[str], *rest: object) -> str:
             return answers["repo" if arguments[0] == "repo" else "api"]
 
         with mock.patch("dev_process_tools.github.run_program", side_effect=gh):
             reviews = GhCli(Path()).reviews(7)
-        self.assertEqual(reviews, [Review("alice", "APPROVED", "abc")])
+        expected = [Review("alice", "APPROVED", "abc"), Review("bob", "COMMENTED", "def")]
+        self.assertEqual(reviews, expected)
+
+    def test_author_of_an_app_has_the_name_comments_use(self) -> None:
+        def gh(program: str, arguments: list[str], *rest: object) -> str:
+            if arguments[0] == "repo":
+                return "org/repo\n"
+            if arguments[0] == "pr":
+                return json.dumps({"author": {"login": "app/x"}, "mergeable": "MERGEABLE"})
+            return "x[bot]\n"
+
+        with mock.patch("dev_process_tools.github.run_program", side_effect=gh):
+            state = GhCli(Path()).merge_state(7)
+        self.assertEqual(state, MergeState("x[bot]", "MERGEABLE"))
 
     def test_default_branch_base_tip_and_commit_author_ask_gh(self) -> None:
         calls: list[list[str]] = []

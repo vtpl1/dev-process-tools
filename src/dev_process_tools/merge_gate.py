@@ -8,7 +8,7 @@ an owner or merge authority.
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path, PurePosixPath
 
 from dev_process_tools import attest, ci
@@ -37,17 +37,17 @@ MERGE_AUTHORITY = "merge agent merges"
 VERIFIERS_PATH = ".github/verifiers"
 _WILDCARDS = {"**/": "(?:.*/)?", "/**": "/.*", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 _MERGEABLE = "MERGEABLE"
-_AUTHORITY_ROW = re.compile(r"^\|\s*Commit authority\s*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE)
-_CRITICAL_ROW = re.compile(
-    r"^\|[\s*_`]*Critical change\b[^|]*\|(.*)\|\s*$", re.IGNORECASE | re.MULTILINE
-)
-_CRITICAL_AREA = re.compile(r"(?<![0-9A-Za-z])CA-[0-9]+(?![0-9])")
+_CRITICAL_AREA = re.compile(r"(?<![0-9A-Za-z])CA-[0-9]+(?![0-9])", re.IGNORECASE)
 _SECOND_HUMAN = 2
 _SHORT_SHA = re.compile(r"(?<![0-9A-Za-z])[0-9A-Fa-f]{7,40}(?![0-9A-Za-z])")
-_VERDICT_LINE = re.compile(
-    r"^[\s#*_`|+-]*verdict(?:[\s*_`]*[:|]|[\W_]+(?=fail))[\s*_`|:]*(.*)$", re.IGNORECASE
-)
-_NOT_BLOCKING = ("pass", "pass with minor findings")
+_MARKUP = re.compile(r"[*_`#\s]+")
+_LIST_NUMBER = re.compile(r"^[0-9]+[.)] ")
+_VERDICT_LINE = re.compile(r"(?:[^\W_]+ ){0,3}verdict\b(.*)", re.IGNORECASE)
+_VERDICT_VALUE = re.compile(r" ?: ?(.*)|\W+(fail.*)", re.IGNORECASE)
+_PASS_VALUE = re.compile(r"pass(?: with minor findings)?(?: \([^()]*\))?")
+_NOT_CRITICAL = re.compile(r"no\b")
+_AUTHORITY_LABEL = "commit authority"
+_CRITICAL_LABEL = "critical change"
 
 HUMAN_APPROVAL = "human approval"
 CODE_OWNERS = "code owners"
@@ -239,7 +239,7 @@ def critical_rules(text: str) -> list[tuple[str, str]]:
 
 def _area(comment: str) -> str:
     match = _CRITICAL_AREA.search(comment)
-    return match.group(0) if match else ""
+    return match.group(0).upper() if match else ""
 
 
 class _Owners:
@@ -296,27 +296,47 @@ def _mentions(text: str, sha: str) -> bool:
     return any(sha.startswith(token.casefold()) for token in _SHORT_SHA.findall(text))
 
 
+def _plain(line: str) -> str:
+    """Return a Markdown line without markup or list number; a table's `|` becomes `:`."""
+    text = _MARKUP.sub(" ", line.replace("|", ":")).strip(" :+-.")
+    return _LIST_NUMBER.sub("", text)
+
+
+def _stated_verdict(line: str, following: list[str]) -> str | None:
+    """Return the verdict a line states, case-folded, or None when it states none.
+
+    A line holding only "Verdict", such as a heading, takes the next line with content.
+    """
+    match = _VERDICT_LINE.fullmatch(_plain(line))
+    if match is None:
+        return None
+    if _plain(line).casefold() == "verdict":
+        return next((text for text in map(_plain, following) if text), "").casefold()
+    value = _VERDICT_VALUE.fullmatch(match.group(1))
+    return (value.group(1) or value.group(2) or "").casefold() if value else None
+
+
 def _blocking_verdicts(body: str) -> list[str]:
     """Return every line that states a verdict other than a pass, however it is laid out.
 
-    Bold, headings, list items and table cells all count, so a fail is never missed for its
-    form. Counting a pass is strict instead: see `_records_pass`.
+    A quoted line (`>`) repeats someone else's verdict, so it states none. Counting a pass
+    is strict instead: see `_records_pass`.
     """
+    lines = [line for line in body.splitlines() if not line.lstrip().startswith(">")]
     blocking = []
-    for line in body.splitlines():
-        match = _VERDICT_LINE.match(line)
-        if match is None:
+    for index, line in enumerate(lines):
+        verdict = _stated_verdict(line, lines[index + 1 :])
+        if verdict is None:
             continue
-        value = " ".join(match.group(1).split()).strip(" *_`|.").casefold()
-        if value not in _NOT_BLOCKING:
+        if "fail" in verdict or not _PASS_VALUE.fullmatch(verdict):
             blocking.append(" ".join(line.split()))
     return blocking
 
 
 def _records_pass(body: str, head: str) -> bool:
-    """Return True if a report starts with an exact passing verdict and names the full head."""
-    first = next(iter(body.lstrip().splitlines()), "")
-    return " ".join(first.split()) in PASSING_VERDICTS and _names(body, head)
+    """Return True if a report has an exact passing verdict line and names the full head."""
+    lines = (" ".join(line.split()) for line in body.splitlines())
+    return any(line in PASSING_VERDICTS for line in lines) and _names(body, head)
 
 
 def _verifiers(pr: _Pr) -> set[str]:
@@ -385,17 +405,30 @@ def _read_brief(pr: _Pr, brief_dir: str) -> _Brief:
     return _Brief(path, file_at(pr.pull_request.base_sha, path, pr.repository))
 
 
+def _rows(text: str) -> list[tuple[str, str]]:
+    """Return (case-folded label, value) of every table row, with or without outer pipes."""
+    rows = []
+    for line in text.splitlines():
+        if "|" not in line:
+            continue
+        cells = [cell.strip(" \t*_`") for cell in line.strip().strip("|").split("|")]
+        rows.append((cells[0].casefold(), " | ".join(cells[1:])))
+    return rows
+
+
 def _brief(pr: _Pr, brief: _Brief) -> str:
     if not brief.path:
         return f"branch {pr.pull_request.head_ref!r} names no task, so it has no brief"
     if brief.text is None:
         return f"brief {brief.path} is not in the base commit"
-    row = _AUTHORITY_ROW.search(brief.text)
-    if row is None:
+    authorities = [value for label, value in _rows(brief.text) if label == _AUTHORITY_LABEL]
+    if not authorities:
         return f"brief {brief.path} has no 'Commit authority' row"
-    if MERGE_AUTHORITY not in row.group(1).casefold():
-        authority = row.group(1).strip()
-        return f"brief {brief.path} does not grant merge: its commit authority is {authority!r}"
+    for authority in authorities:
+        if " / " in authority:
+            return f"brief {brief.path} leaves its commit authority unfilled: {authority!r}"
+        if MERGE_AUTHORITY not in authority.casefold():
+            return f"brief {brief.path} does not grant merge: its commit authority is {authority!r}"
     return ""
 
 
@@ -403,8 +436,8 @@ def _critical_reasons(context: _Context) -> list[str]:
     """Return why the PR is a critical change; empty when it is not."""
     reasons = []
     if context.brief.text is not None:
-        row = _CRITICAL_ROW.search(context.brief.text)
-        if row and row.group(1).strip().strip("`*_").casefold().startswith("yes"):
+        values = [v for label, v in _rows(context.brief.text) if label.startswith(_CRITICAL_LABEL)]
+        if any(not _NOT_CRITICAL.match(value.casefold()) for value in values):
             reasons.append(f"brief {context.brief.path} marks it critical")
     rules = critical_rules(context.codeowners) if context.codeowners else []
     for path in context.pr.changed:
@@ -515,11 +548,17 @@ def _read(number: int, github: MergeGitHub, repository: Path) -> _Pr:
 def _codeowners(pr: _Pr) -> str | None:
     base = pr.pull_request.base_sha
     texts = (file_at(base, path, pr.repository) for path in CODEOWNERS_PATHS)
-    return next((item for item in texts if item is not None), None)
+    text = next((item for item in texts if item is not None), None)
+    return None if text is None else text.removeprefix("\ufeff")
 
 
-def _base_moved(pr: _Pr, github: MergeGitHub) -> str:
-    """Re-read the base tip just before merging; return why it moved, or "" if it did not."""
+def _moved(number: int, pr: _Pr, github: MergeGitHub) -> str:
+    """Re-read the PR and its base just before merging; return what moved, or "" if nothing."""
+    now = _read(number, github, pr.repository)
+    names = [item.name for item in fields(_Pr) if getattr(now, item.name) != getattr(pr, item.name)]
+    if names:
+        what = ", ".join(name.replace("_", " ") for name in names)
+        return f"not merged: the PR changed after the checks ({what}); run merge-gate again"
     base_ref, base = pr.pull_request.base_ref, pr.pull_request.base_sha
     tip = github.base_tip(base_ref)
     if tip == base:
@@ -532,7 +571,8 @@ def _base_moved(pr: _Pr, github: MergeGitHub) -> str:
 def check(request: GateRequest, github: MergeGitHub, repository: Path) -> list[Finding]:
     """Run every check of the merge rule; with `request.merge`, merge only if all pass.
 
-    Just before merging it re-reads the base tip and does not merge if the base moved.
+    Just before merging it re-reads the PR, its reviews and comments and the base tip, and
+    does not merge if anything changed.
     Raises AllowedSignersMissingError when the PR's base commit has no allowed signers file.
     """
     number = request.verify.number
@@ -562,7 +602,7 @@ def check(request: GateRequest, github: MergeGitHub, repository: Path) -> list[F
     if not request.merge:
         message = f"every check passes for head {head}; not merged (no --merge)"
         return [*findings, Finding(Level.INFO, RULE, location, message)]
-    moved = _base_moved(pr, github)
+    moved = _moved(number, pr, github)
     if moved:
         return [*findings, Finding(Level.FAIL, RULE, location, moved)]
     github.merge(number, head, _merge_body(approvers, verification))

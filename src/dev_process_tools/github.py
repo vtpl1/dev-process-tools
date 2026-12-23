@@ -133,6 +133,18 @@ class MergeGitHub(GitHub, Protocol):
         ...
 
 
+def _documents(text: str) -> list[object]:
+    """Return every JSON document in `text`: `gh api --paginate` may print one per page."""
+    decoder = json.JSONDecoder()
+    documents: list[object] = []
+    rest = text.strip()
+    while rest:
+        document, end = decoder.raw_decode(rest)
+        documents.append(document)
+        rest = rest[end:].lstrip()
+    return documents
+
+
 def _object(text: str, what: str) -> dict[str, object]:
     value = json.loads(text)
     if not isinstance(value, dict):
@@ -204,11 +216,8 @@ class GhCli:
 
     def _items(self, path: str, what: str) -> list[dict[str, object]]:
         """Return every item of a paginated list endpoint."""
-        pages = json.loads(self._gh(["api", path, "--paginate", "--slurp"]))
-        if not isinstance(pages, list):
-            raise GitHubResponseError(what)
         items = []
-        for page in pages:
+        for page in _documents(self._gh(["api", path, "--paginate"])):
             if not isinstance(page, list):
                 raise GitHubResponseError(what)
             for item in page:
@@ -244,8 +253,11 @@ class GhCli:
 
     def merge_state(self, number: int) -> MergeState:
         what = f"pull request {number}"
-        fields = _object(self._gh(["pr", "view", str(number), "--json", "author,mergeable"]), what)
-        return MergeState(_login(fields.get("author"), what), _text(fields.get("mergeable"), what))
+        fields = _object(self._gh(["pr", "view", str(number), "--json", "mergeable"]), what)
+        # REST, as for comments and reviews: `gh pr view` names an App `app/x`, REST `x[bot]`.
+        path = f"repos/{self.repository()}/pulls/{number}"
+        author = self._gh(["api", path, "--jq", ".user.login"]).strip()
+        return MergeState(_text(author or None, what), _text(fields.get("mergeable"), what))
 
     def reviews(self, number: int) -> list[Review]:
         what = f"reviews of pull request {number}"
